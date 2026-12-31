@@ -182,6 +182,7 @@ extension ShieldViewModel {
 typealias LocalState = ShieldLocal
 
 enum MenuBarShieldState: Hashable {
+    case checking
     case loading
     case armed
     case alert
@@ -335,11 +336,16 @@ enum ShieldBrandGraphics {
                 secondaryColor = NSColor.labelColor.withAlphaComponent(0.72)
                 sparkColor = NSColor.labelColor
                 dotColor = NSColor(srgbRed: 0.13, green: 0.77, blue: 0.42, alpha: 1.0)
-            case .loading:
+            case .checking, .loading:
                 primaryColor = NSColor.labelColor.withAlphaComponent(0.88)
                 secondaryColor = NSColor.labelColor.withAlphaComponent(0.58)
                 sparkColor = NSColor.labelColor.withAlphaComponent(0.85)
-                dotColor = NSColor(srgbRed: 0.96, green: 0.65, blue: 0.14, alpha: 1.0)
+                if state == .checking {
+                    let dark = NSAppearance.currentDrawing().bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                    dotColor = NSColor(ShieldPalette(isDark: dark).color(for: .info))
+                } else {
+                    dotColor = NSColor(srgbRed: 0.96, green: 0.65, blue: 0.14, alpha: 1.0)
+                }
             case .alert:
                 let alertRed = NSColor(srgbRed: 0.95, green: 0.29, blue: 0.29, alpha: 1.0)
                 primaryColor = alertRed

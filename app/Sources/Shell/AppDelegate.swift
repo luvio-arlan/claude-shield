@@ -350,7 +350,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if snap.expected_ip == "检测中..." {
             let msg = "Claude Shield 正在检测网络出口…"
             updateStatusButton(
-                state: .loading, text: "Shield", baseKey: "loading", latencyMs: nil,
+                state: .checking, text: "Shield", baseKey: "loading", latencyMs: nil,
                 hover: hoverModel(tone: .info, badge: "检测中", detail: msg, summary: msg)
             )
             return
@@ -367,7 +367,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if viewModel.liveExit.verifying && !snap.desktopUnprotected && !snap.hasUnprotectedCLI {
             let msg = "检测到代理线路变化，已先暂停 Claude 访问，正在核验新出口…"
             updateStatusButton(
-                state: .loading, text: "核验出口…", baseKey: "verifying", latencyMs: nil,
+                state: .checking, text: "核验出口…", baseKey: "verifying", latencyMs: nil,
                 hover: hoverModel(tone: .info, badge: "核验中", detail: msg, summary: msg)
             )
             return
@@ -384,7 +384,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             if viewModel.networkPhase == .settling {
                 let msg = "检测到网络变动，已保护通道并等待新网络就绪…"
                 updateStatusButton(
-                    state: .loading, text: "切换网络…", baseKey: "settling", latencyMs: nil,
+                    state: .checking, text: "切换网络…", baseKey: "settling", latencyMs: nil,
                     hover: hoverModel(tone: .info, badge: "重连中", detail: msg, summary: msg)
                 )
                 return
@@ -392,7 +392,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             if viewModel.isRetryingTransientProbe {
                 let msg = "单次网络探测超时，正在重建连接复测出口…"
                 updateStatusButton(
-                    state: .loading, text: "复测中…", baseKey: "recheck", latencyMs: nil,
+                    state: .checking, text: "复测中…", baseKey: "recheck", latencyMs: nil,
                     hover: hoverModel(tone: .info, badge: "复测中", detail: msg, summary: msg)
                 )
                 return
@@ -443,7 +443,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         if snap.isSafe && viewModel.needsLiveCheck && viewModel.gateStatus?.isOpen == true {
             let msg = "等待当前线路和保护服务完成核验"
-            updateStatusButton(state: .loading, text: "核验出口…", baseKey: "pending-route", latencyMs: nil,
+            updateStatusButton(state: .checking, text: "核验出口…", baseKey: "pending-route", latencyMs: nil,
                 hover: hoverModel(tone: .info, badge: "核验中", detail: msg, summary: msg))
             return
         }
