@@ -96,8 +96,19 @@ pub fn record_verified_exit_lease_checked(
     observed_at_unix_ms: u64,
     expected_epoch: Option<u64>,
 ) {
+    let _ = persist_verified_exit_lease(cfg, loc, colo, observed_at_unix_ms, expected_epoch);
+}
+
+/// Return the timestamp actually persisted. A coalesced write keeps the earlier expiry.
+pub(crate) fn persist_verified_exit_lease(
+    cfg: &ShieldConfig,
+    loc: Option<&str>,
+    colo: Option<&str>,
+    observed_at_unix_ms: u64,
+    expected_epoch: Option<u64>,
+) -> Option<u64> {
     if !cfg.is_ip_configured() {
-        return;
+        return None;
     }
     let lease = VerifiedExitLease {
         service_routes_verified: true,
@@ -123,22 +134,20 @@ pub fn record_verified_exit_lease_checked(
     if expected_epoch.is_some_and(|ep| ep < state.revoked_epoch)
         || is_timestamp_revoked(cfg, observed_at_unix_ms)
     {
-        return;
+        return None;
     }
     if let Some((ref k, at)) = state.last_write {
-        if lease.verified_at_unix_ms < at && at <= now_unix_ms() { return; }
+        if lease.verified_at_unix_ms < at && at <= now_unix_ms() { return None; }
         let fresh = lease.verified_at_unix_ms.checked_sub(at).is_some_and(|age| age < LEASE_REWRITE_MIN_INTERVAL_MS);
         if *k == key && fresh && dest.exists() {
-            return;
+            return Some(at);
         }
     }
-    let Ok(bytes) = serde_json::to_vec(&lease) else {
-        return;
-    };
+    let bytes = serde_json::to_vec(&lease).ok()?;
     let _ = ensure_dir_private(&cfg.config_dir);
-    if write_atomic(&dest, &bytes, 0o600).is_ok() {
-        state.last_write = Some((key, lease.verified_at_unix_ms));
-    }
+    write_atomic(&dest, &bytes, 0o600).ok()?;
+    state.last_write = Some((key, lease.verified_at_unix_ms));
+    Some(lease.verified_at_unix_ms)
 }
 
 /// Immediately invalidate any cached verified exit lease in `config_dir` (drift, sleep, trip, or switch).
@@ -368,6 +377,20 @@ mod tests {
         gate.api_edge = Some(crate::probe::ChannelProbe { ip: "192.0.2.62".into(), ..web });
         sync_verified_exit_lease_from_gate(&cfg, &gate);
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn coalesced_lease_does_not_move_the_next_heartbeat_past_expiry() {
+        let home = temp_home("coalesced");
+        let mut cfg = ShieldConfig::from_home(home.to_path_buf());
+        cfg.expected_ip = "192.0.2.12".into();
+        let first = now_unix_ms() - 4000;
+        let write = |at| persist_verified_exit_lease(&cfg, Some("US"), None, at, None);
+        assert_eq!(write(first), Some(first));
+        assert_eq!(write(first + 2900), Some(first));
+        assert_eq!(write(first + 3000), Some(first + 3000));
+        invalidate_verified_exit_lease(&cfg);
+        assert_eq!(write(first + 3000), None, "revoked samples cannot refresh the schedule");
     }
 
     #[test]

@@ -2,6 +2,23 @@
 mod suite {
     use super::super::*;
 
+    #[test]
+    fn idle_polling_cannot_round_the_heartbeat_up_to_the_lease_expiry() {
+        let poll = Duration::from_secs(1);
+        let mut age = Duration::from_millis(550);
+        for expected in [4000, 4000, 1450] {
+            let wait = supervisor_wait(poll, true, 0, false, Some(age));
+            assert_eq!(wait, Duration::from_millis(expected));
+            age += wait;
+        }
+        assert_eq!(age, IDLE_HEARTBEAT_INTERVAL);
+        assert!(age < crate::exit_lease::FAST_VERIFY_LEASE_TTL);
+        assert_eq!(supervisor_wait(poll, true, 0, false, Some(age)), Duration::ZERO);
+        assert_eq!(supervisor_wait(poll, true, 1, true, None), Duration::from_millis(250));
+        assert_eq!(supervisor_wait(poll, true, 0, true, Some(Duration::from_millis(2750))), Duration::from_millis(250));
+        assert_eq!(supervisor_wait(poll, false, 0, false, None), poll);
+    }
+
     #[tokio::test]
     async fn rapid_switch_probe_must_use_a_new_transport_and_reject_redirects() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};

@@ -15,7 +15,7 @@ use crate::gate_net_watch::{
 use crate::gate_policy::GateMode;
 use crate::gate_sentinel::{
     build_warm_direct_client, build_warm_proxy_client, fetch_trace, heartbeat_interval,
-    proxy_config_watch_paths, refresh_lease_async, wait_and_auto_reverify, ExitFingerprint,
+    proxy_config_watch_paths, refresh_lease_async, supervisor_wait, wait_and_auto_reverify, ExitFingerprint,
     SentinelProbePool, SentinelVerdict, DIRECT_SAFE_TRACE_URL,
 };
 use crate::mihomo_ctl::{self, Controller, MihomoControlState};
@@ -488,6 +488,7 @@ pub fn spawn_gate_supervisor(
                     let exp_ip = &sample.cfg.expected_ip;
                     let has_tun = !sample.route.utun.is_empty();
                     let lease_epoch = crate::exit_lease::current_lease_epoch();
+                    let started = Instant::now();
                     let observed_at = crate::exit_lease::current_unix_ms();
                     let probe_verdict = tokio::select! {
                         biased;
@@ -500,8 +501,8 @@ pub fn spawn_gate_supervisor(
                         Some(SentinelVerdict::Ok { loc, colo, fingerprint, .. }) => {
                             if !rt.mark_verified_if_open(open_seq) { continue; }
                             prev.exit = Some(fingerprint);
-                            prev.last_sentinel_check = Instant::now();
-                            refresh_lease_async(&verifier, exp_ip, upstream_port, lease_epoch, observed_at, loc, colo).await;
+                            let age = refresh_lease_async(&verifier, exp_ip, upstream_port, lease_epoch, observed_at, loc, colo).await;
+                            prev.last_sentinel_check = started.checked_sub(age).unwrap_or(started);
                         }
                         Some(SentinelVerdict::Trip { reason, observed_ip }) => {
                             trip_from_supervisor(&rt, &verifier, Some(open_seq), reason, upstream_port, sample.backend, observed_ip).await;
@@ -529,11 +530,9 @@ pub fn spawn_gate_supervisor(
                 });
             }
 
-            let idle_kqueue = pump.is_some() && poll_interval >= Duration::from_secs(1)
-                && active_tunnels == 0 && !rt.anomaly().has_recent_claude_activity();
-            let sleep_for = if idle_kqueue { poll_interval.max(Duration::from_secs(4)) }
-                else if active_tunnels > 0 { poll_interval.min(Duration::from_millis(250)) }
-                else { poll_interval };
+            let age = baseline.as_ref().filter(|b| b.exit.is_some()).map(|b| b.last_sentinel_check.elapsed());
+            let sleep_for = supervisor_wait(poll_interval, pump.is_some(), rt.active_tunnels(),
+                rt.anomaly().has_recent_claude_activity(), age);
             tokio::select! {
                 _ = shutdown_rx.changed() => if *shutdown_rx.borrow() { break; },
                 _ = cuts.changed() => {}

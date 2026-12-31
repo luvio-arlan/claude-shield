@@ -571,6 +571,20 @@ pub(crate) fn heartbeat_interval(poll_interval: Duration, active_tunnels: usize,
     }
 }
 
+/// Wake for the heartbeat even when the next idle route poll would be later.
+pub(crate) fn supervisor_wait(
+    poll: Duration, has_pump: bool, active: usize, recent: bool, sample_age: Option<Duration>,
+) -> Duration {
+    let interval = if active > 0 {
+        poll.min(Duration::from_millis(250))
+    } else if has_pump && poll >= Duration::from_secs(1) && !recent {
+        poll.max(Duration::from_secs(4))
+    } else {
+        poll
+    };
+    sample_age.map_or(interval, |age| interval.min(heartbeat_interval(poll, active, recent).saturating_sub(age)))
+}
+
 pub(crate) fn proxy_config_watch_paths(cfg: &crate::config::ShieldConfig) -> Vec<std::path::PathBuf> {
     if !crate::aegis_install::is_real_home(cfg) { return Vec::new(); }
     let home = &cfg.home_dir;
@@ -600,6 +614,8 @@ pub(crate) fn proxy_config_watch_paths(cfg: &crate::config::ShieldConfig) -> Vec
     raw.into_iter().filter(|p| p.exists()).collect()
 }
 
+/// Return only a scheduling adjustment for a coalesced write. Consumers still
+/// validate the on-disk lease, including its original timestamp and revocation.
 pub(crate) async fn refresh_lease_async(
     verifier: &std::sync::Arc<GateVerifierConfig>,
     expected: &str,
@@ -608,17 +624,19 @@ pub(crate) async fn refresh_lease_async(
     observed_at: u64,
     loc: Option<String>,
     colo: Option<String>,
-) {
+) -> Duration {
     let expected = expected.to_owned();
-    let Some(cc) = loc.filter(|c| is_region_supported(c)) else { return };
+    let Some(cc) = loc.filter(|c| is_region_supported(c)) else { return Duration::ZERO };
     let v = std::sync::Arc::clone(verifier);
-    let _ = tokio::task::spawn_blocking(move || {
+    let persisted = tokio::task::spawn_blocking(move || {
         let cfg = v.fresh_config();
-        if cfg.expected_ip == expected && cfg.proxy_port == upstream_port {
-            crate::exit_lease::record_verified_exit_lease_checked(&cfg, Some(&cc), colo.as_deref(), observed_at, Some(epoch));
+        if cfg.expected_ip != expected || cfg.proxy_port != upstream_port {
+            return None;
         }
+        crate::exit_lease::persist_verified_exit_lease(&cfg, Some(&cc), colo.as_deref(), observed_at, Some(epoch))
     })
-    .await;
+    .await.ok().flatten();
+    Duration::from_millis(observed_at.saturating_sub(persisted.unwrap_or(observed_at)))
 }
 
 pub(crate) fn direct_tun_compatible(expected_ip: &str, direct_hit: Option<&(String, Option<String>, Option<String>)>) -> bool {
