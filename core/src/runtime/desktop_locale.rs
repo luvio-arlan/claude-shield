@@ -490,11 +490,11 @@ mod tests {
         }
     }
 
-    fn temp_meta(tag: &str) -> PathBuf {
+    fn temp_home(tag: &str) -> crate::TestTempPath {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-        std::env::temp_dir()
-            .join(format!("cs-desktop-locale-{}-{}-{}", tag, std::process::id(), nanos))
-            .join("backup/meta.json")
+        crate::TestTempPath(std::env::temp_dir().join(format!(
+            "cs-desktop-locale-{}-{}-{}", tag, std::process::id(), nanos
+        )))
     }
 
     fn s(items: &[&str]) -> Vec<String> {
@@ -526,7 +526,8 @@ mod tests {
 
     #[test]
     fn pin_records_pristine_state_once_and_restore_deletes_absent_keys() {
-        let meta = temp_meta("absent");
+        let home = temp_home("absent");
+        let meta = home.join("backup/meta.json");
         let mut store = MemoryStore::default();
         assert_eq!(pin_desktop_locale(&mut store, &meta), Ok(true));
         assert_eq!(store.values.get(KEY_LANGUAGES), Some(&Val::Array(s(&["en-US"]))));
@@ -546,12 +547,12 @@ mod tests {
 
         restore_with(&mut store, &backup).expect("restore");
         assert!(store.values.is_empty());
-        let _ = fs::remove_dir_all(meta.parent().and_then(Path::parent).expect("root"));
     }
 
     #[test]
     fn restore_puts_back_preexisting_values_exactly_and_keeps_settings_meta() {
-        let meta = temp_meta("existing");
+        let home = temp_home("existing");
+        let meta = home.join("backup/meta.json");
         fs::create_dir_all(meta.parent().expect("parent")).expect("mkdir");
         fs::write(&meta, r#"{"had_settings_file":true,"had_sandbox_enabled":true,"had_auto_allow_bash":false}"#)
             .expect("seed meta");
@@ -569,12 +570,12 @@ mod tests {
 
         restore_with(&mut store, &backup).expect("restore");
         assert_eq!(store.values, original);
-        let _ = fs::remove_dir_all(meta.parent().and_then(Path::parent).expect("root"));
     }
 
     #[test]
     fn unreadable_domain_is_never_overwritten_or_recorded() {
-        let meta = temp_meta("unreadable");
+        let home = temp_home("unreadable");
+        let meta = home.join("backup/meta.json");
         let mut store = MemoryStore { fail_reads: true, ..MemoryStore::default() };
         assert!(pin_desktop_locale(&mut store, &meta).is_err());
         assert_eq!(store.writes, 0);

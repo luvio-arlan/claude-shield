@@ -257,7 +257,7 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    fn temp_home(tag: &str) -> PathBuf {
+    fn temp_home(tag: &str) -> crate::TestTempPath {
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
             "claude-shield-lease-{}-{}-{}",
@@ -267,12 +267,12 @@ mod tests {
         ));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("mkdir");
-        dir
+        crate::TestTempPath(dir)
     }
 
     #[test]
     fn old_web_only_leases_and_preliminary_gate_checks_cannot_authorize_launch() {
-        let home = crate::TestTempPath(temp_home("web-only"));
+        let home = temp_home("web-only");
         let mut cfg = ShieldConfig::from_home(home.to_path_buf());
         cfg.expected_ip = "192.0.2.61".into();
         record_verified_exit_lease(&cfg, Some("US"), None);
@@ -293,9 +293,11 @@ mod tests {
 
     #[test]
     fn independent_config_cut_does_not_discard_a_valid_probe() {
-        let mut cfg = ShieldConfig::from_home(temp_home("isolated"));
+        let home = temp_home("isolated");
+        let mut cfg = ShieldConfig::from_home(home.to_path_buf());
         cfg.expected_ip = "192.0.2.10".into();
-        let other = ShieldConfig::from_home(temp_home("other"));
+        let other_home = temp_home("other");
+        let other = ShieldConfig::from_home(other_home.to_path_buf());
         let epoch = current_lease_epoch();
         let start = now_unix_ms();
         invalidate_verified_exit_lease(&other);
@@ -306,8 +308,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn malformed_revocation_or_non_regular_lease_cannot_authorize_fast_path() {
-        let home = crate::TestTempPath(temp_home("bad-lease"));
-        let mut cfg = ShieldConfig::from_home(home.0.clone());
+        let home = temp_home("bad-lease");
+        let mut cfg = ShieldConfig::from_home(home.to_path_buf());
         cfg.expected_ip = "192.0.2.10".into();
         record_verified_exit_lease(&cfg, Some("US"), None);
         assert!(check_verified_exit_lease(&cfg).is_some());
@@ -323,7 +325,7 @@ mod tests {
     #[test]
     fn verified_exit_lease_roundtrip_and_fail_closed_invalidation() {
         let home = temp_home("roundtrip");
-        let mut cfg = ShieldConfig::from_home(home.clone());
+        let mut cfg = ShieldConfig::from_home(home.to_path_buf());
         cfg.expected_ip = "192.220.27.106".to_string();
         cfg.proxy_port = 7897;
 
@@ -361,12 +363,10 @@ mod tests {
         // Tightened 12s TTL must reject leases older than FAST_VERIFY_LEASE_TTL.
         let expired_ts = now_unix_ms().saturating_sub(FAST_VERIFY_LEASE_TTL.as_millis() as u64 + 1_000);
         let expired_home = temp_home("expired");
-        let mut expired_cfg = ShieldConfig::from_home(expired_home.clone());
+        let mut expired_cfg = ShieldConfig::from_home(expired_home.to_path_buf());
         expired_cfg.expected_ip = "192.220.27.106".to_string();
         expired_cfg.proxy_port = 7897;
         record_verified_exit_lease_checked(&expired_cfg, Some("US"), Some("LAX"), expired_ts, None);
         assert!(check_verified_exit_lease(&expired_cfg).is_none());
-        let _ = fs::remove_dir_all(&expired_home);
-        let _ = fs::remove_dir_all(&home);
     }
 }
