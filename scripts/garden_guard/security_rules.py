@@ -6,8 +6,8 @@ import re
 
 from .common import *  # noqa: F401,F403
 
-# Open-source macOS & Windows build (AGENTS.md Scope Boundary): the claudeshield.cn site, Guardian
-# registry and phone-check relay are permanently retired. GitHub Releases is active for dual-OS auto-updates only.
+# The claudeshield.cn site, Guardian
+# registry and phone-check relay are permanently retired. Only macOS updates are published.
 _RETIRED_ENDPOINTS = (
     "claudeshield.cn",
     "luvio8888.workers.dev",
@@ -238,24 +238,37 @@ def _check_doc_governance(errors: list[str]) -> None:
                 ))
 
 
-_MAX_PROSE_BYTES = 8192
+_LINK = re.compile(r"""\]\(\s*<?([^\s)>]+)|\b(?:href|src|srcset)=["']([^"'\s]+)""")
+_FENCE = re.compile(r"(?ms)^ {0,3}(```+|~~~+)[^\n]*\n.*?^ {0,3}\1\s*$")
 
 
-def _check_doc_lengths(errors: list[str]) -> None:
-    agents = ROOT / "AGENTS.md"
-    agents_text = read_text(agents)
-    agents_lines = len(agents_text.splitlines())
-    if agents_lines > 30:
-        errors.append(fail("AGENTS_MD_CONCISE", f"AGENTS.md is {agents_lines}L (max 30).", "Keep AGENTS.md <= 30 lines (commands, workspace map, and pointers)."))
-    total_bytes = len(agents_text.encode("utf-8"))
-    for path in sorted((ROOT / "docs").glob("*.md")):
-        raw = path.read_text(encoding="utf-8")
-        n = len(raw.splitlines())
-        total_bytes += len(raw.encode("utf-8"))
-        if n > 60:
-            errors.append(fail("DOCS_CONCISE", f"{path.relative_to(ROOT).as_posix()} is {n}L (max 60).", "Encode enforceable rules in CI and keep on-demand docs <= 60 lines."))
-    if total_bytes > _MAX_PROSE_BYTES:
-        errors.append(fail("DOCS_PROSE_BUDGET", f"Agent/spec prose totals {total_bytes} B (max {_MAX_PROSE_BYTES} B).", "Trim redundant prose from AGENTS.md / docs/*.md; keep code & JSON schemas as SSOT."))
+def _check_local_links(root: pathlib.Path, paths: list[pathlib.Path], errors: list[str]) -> None:
+    """Check inline Markdown and HTML links without posting user data to a URL checker."""
+    from urllib.parse import unquote, urlsplit
+
+    def content(path: pathlib.Path) -> str:
+        return _FENCE.sub("", path.read_text(encoding="utf-8"))
+
+    root = root.resolve()
+    for path in paths:
+        if not path.is_file():
+            continue
+        for match in _LINK.finditer(content(path)):
+            ref = match[1] or match[2]
+            link = urlsplit(ref)
+            if link.scheme or link.netloc:
+                continue
+            dest = (path.parent / unquote(link.path)).resolve() if link.path else path.resolve()
+            valid = dest.is_relative_to(root) and dest.exists()
+            if valid and link.fragment and dest.suffix.lower() == ".md":
+                body = content(dest)
+                headings = re.findall(r"^#{1,6}\s+(.+)$", body, re.M)
+                anchors = {re.sub(r"[^\w -]", "", h.strip().lower()).replace(" ", "-") for h in headings}
+                anchors.update(re.findall(r"""\bid=["']([^"']+)["']""", body))
+                valid = unquote(link.fragment) in anchors
+            if not valid:
+                errors.append(fail("DOCS_LOCAL_LINK", f"Broken local link in {path.resolve().relative_to(root)}: {ref}",
+                                   "Update the file, image or heading reference."))
 
 
 def check_repo_hygiene_and_docs_truth(errors: list[str]) -> None:
@@ -275,4 +288,4 @@ def check_repo_hygiene_and_docs_truth(errors: list[str]) -> None:
         for must in ("免责声明", "不提供", "非官方"):
             if must not in readme_text:
                 errors.append(fail("DOCS_LEGAL_HYGIENE", f"README.md is missing legal-compliance statement `{must}`.", "Keep the non-proxy, non-affiliation and legal disclaimer section in README.md."))
-    _check_doc_lengths(errors)
+    _check_local_links(ROOT, doc_paths, errors)

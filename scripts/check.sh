@@ -10,6 +10,7 @@ cd "${REPO_ROOT}"
 
 echo "🌱 [1/6] Running AI-Native Garden guardrails..."
 python3 "${REPO_ROOT}/scripts/garden-guard.py"
+python3 -B "${SCRIPT_DIR}/test-release-checks.py"
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
   echo "ERROR: macOS (swiftc) is required to verify app/Sources and browser/Sources" >&2

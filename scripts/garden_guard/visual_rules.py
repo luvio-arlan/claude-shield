@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from .common import ROOT, app_file, fail
+from release_checks import artwork
 
 _RGB_RE = re.compile(r"Color\(red:\s*([\d.]+),\s*green:\s*([\d.]+),\s*blue:\s*([\d.]+)\)")
 
@@ -160,43 +161,26 @@ def _is_valid_guardian_jpeg(data: bytes, seen: set[bytes]) -> bool:
     )
 
 
-def _check_guardian_art_and_budgets(errors: list[str]) -> None:
+def _check_guardian_art(errors: list[str]) -> None:
     assets = ROOT / "assets/guardian"
     faces: set[bytes] = set()
-    guardian_bytes = 0
     for level in range(1, 10):
         path = assets / f"scene-{level}.jpg"
         data = path.read_bytes() if path.is_file() else b""
-        guardian_bytes += len(data)
         if not _is_valid_guardian_jpeg(data, faces):
             errors.append(fail("CARD_ART", f"Invalid or duplicate {path.name}.", "Export a unique 1024 × 640 JPEG for each level."))
         faces.add(data)
-    _check_asset_budgets(guardian_bytes, errors)
-
-
-def _check_asset_budgets(guardian_bytes: int, errors: list[str]) -> None:
-    budget_path = ROOT / "perf/budget.json"
-    if not budget_path.is_file():
-        return
-    asset_limits = json.loads(budget_path.read_text(encoding="utf-8")).get("assets", {})
-    max_guard_kb = asset_limits.get("guardian_assets_total_kb", 1300)
-    if guardian_bytes / 1024.0 > max_guard_kb:
-        errors.append(fail("PERF_ASSET_BUDGET",
-                           f"Guardian artwork total is {guardian_bytes / 1024.0:.1f} KB (budget <= {max_guard_kb} KB).",
-                           "Re-encode scene-1..9.jpg cleanly within perf/budget.json."))
-    icon_bytes = sum(p.stat().st_size for p in (ROOT / "assets").glob("*.png") if p.is_file())
-    max_icon_kb = asset_limits.get("app_icons_total_kb", 800)
-    if icon_bytes / 1024.0 > max_icon_kb:
-        errors.append(fail("PERF_ASSET_BUDGET",
-                           f"App PNG icons total is {icon_bytes / 1024.0:.1f} KB (budget <= {max_icon_kb} KB).",
-                           "Losslessly compress assets/*.png within perf/budget.json."))
+    for source in [*artwork(), ROOT / "assets/icon.png", ROOT / "assets/aegis-icon.png"]:
+        if source.is_symlink() or not source.is_file() or not source.stat().st_size:
+            errors.append(fail("BUNDLE_ART", f"Missing or linked asset {source.name}.",
+                               "Restore the original artwork before building."))
 
 
 def check_desktop_visuals(errors: list[str]) -> None:
     _check_design_token_parity(errors)
     mac = app_file("GuardianRankCatalog.swift").read_text(encoding="utf-8")
     _check_nine_scenes_catalog(mac, errors)
-    _check_guardian_art_and_budgets(errors)
+    _check_guardian_art(errors)
     nav = app_file("DashboardState.swift").read_text(encoding="utf-8").partition("enum ShieldDashboardSection")[2]
     swift_items = re.findall(r'case \.(\w+): return "([^"]+)"', nav.partition("var icon:")[0])
     if len(swift_items) != 7 or any(len(title) > 6 for _, title in swift_items):

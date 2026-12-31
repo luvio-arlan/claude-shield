@@ -8,9 +8,7 @@ cd "${1:-$TOOLCHAIN_ROOT/dist}"
 name="Claude-Shield-v$version-macOS-arm64"
 dmg="$name.dmg"
 zip="$name.zip"
-for file in "$dmg" "$zip" SHA256SUMS.txt; do
-  [[ -f "$file" && ! -L "$file" ]] || { echo "Missing regular file $file" >&2; exit 1; }
-done
+python3 "$TOOLCHAIN_ROOT/scripts/release_checks.py" files "$dmg" "$zip" SHA256SUMS.txt
 # Never let a downloaded manifest choose which files are opened.
 shasum -a 256 "$dmg" "$zip" | cmp - SHA256SUMS.txt
 echo "Verified SHA-256 for both v$version packages."
@@ -32,7 +30,7 @@ ditto -x -k "$zip" "$work/zip"
 hdiutil verify -quiet "$dmg"
 hdiutil attach -quiet -readonly -nobrowse -noautoopen -mountpoint "$volume" "$dmg"
 mounted=1
-[[ "$(readlink "$volume/Applications")" == /Applications ]]
+python3 "$TOOLCHAIN_ROOT/scripts/release_checks.py" layout "$zip" "$work/zip" "$volume"
 
 check_bundle() {
   local app="$1" id="$2" executable="$3" minimum="$4" icon="$5" artwork="$6"

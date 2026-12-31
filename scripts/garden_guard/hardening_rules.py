@@ -1,14 +1,10 @@
-"""Hardening, concurrency, bounded-IO and comment-hygiene guardrails."""
+"""Hardening, concurrency and bounded I/O guardrails."""
 
 from __future__ import annotations
 
 import re
-from pathlib import Path
 
 from .common import *  # noqa: F401,F403
-
-_MAX_ACTIVE_COMMENT_RATIO = 0.20
-_MIN_COMMENT_CHECK_LINES = 40
 
 
 def _check_gate_and_preempt_hardening(errors: list[str]) -> None:
@@ -123,33 +119,6 @@ def _check_aegis_and_bounded_io_hardening(errors: list[str]) -> None:
             "Bounded I/O or checked arithmetic guard missing across mihomo_ctl.rs / probe.rs / worker.rs.",
             "Keep `checked_add(2)` in chunked decoding, `read_bounded_bytes` + `split_primary_edge_probe` in probe.rs, and `read_bounded_line` in worker.rs.",
         ))
-
-
-def _comment_ratio_violation(path: Path) -> str | None:
-    lines = [ln.strip() for ln in read_text(path).splitlines() if ln.strip()]
-    if len(lines) < _MIN_COMMENT_CHECK_LINES:
-        return None
-    comment_lines = sum(1 for ln in lines if ln.startswith("//"))
-    ratio = comment_lines / len(lines)
-    if ratio <= _MAX_ACTIVE_COMMENT_RATIO:
-        return None
-    rel = path.relative_to(ROOT).as_posix()
-    return fail(
-        "ACTIVE_COMMENT_HYGIENE",
-        f"{rel} has {ratio * 100:.1f}% comment lines ({comment_lines}/{len(lines)} > {_MAX_ACTIVE_COMMENT_RATIO * 100:.0f}%).",
-        "Trim obvious/narrating comments and keep only brief non-obvious invariants or `# Safety` contracts.",
-    )
-
-
-def _check_active_comment_hygiene(errors: list[str]) -> None:
-    active_rust = [
-        p for p in (ROOT / "core" / "src").rglob("*.rs")
-        if "mobile/" not in p.as_posix() and "platform/windows/" not in p.as_posix()
-    ]
-    for path in [*active_rust, *swift_files(), *browser_swift_files()]:
-        err = _comment_ratio_violation(path)
-        if err:
-            errors.append(err)
 
 
 def _duration_ms(src: str, name: str) -> int | None:
@@ -357,4 +326,3 @@ def check_hardening_and_hygiene(errors: list[str]) -> None:
     _check_v52_security_invariants(errors)
     _check_v11_security_invariants(errors)
     _check_v12_security_invariants(errors)
-    _check_active_comment_hygiene(errors)

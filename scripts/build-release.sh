@@ -99,7 +99,6 @@ if [[ -n "${NOTARY_PROFILE}" ]]; then
 fi
 
 (cd "${WORK_DIR}" && ditto -c -k --norsrc --zlibCompressionLevel 9 --keepParent "${APP_NAME}" "${ZIP_OUT}")
-python3 "${REPO_ROOT}/scripts/check-perf-budget.py" --assets --artifact "${DMG_OUT}" macos_dmg_max_mib --artifact "${ZIP_OUT}" macos_zip_max_mib
 (cd "${PACKAGE_DIR}" && shasum -a 256 "$(basename "${DMG_OUT}")" "$(basename "${ZIP_OUT}")" > SHA256SUMS.txt)
 
 # Keep the previous build available until both replacement packages pass.

@@ -41,6 +41,7 @@
 | 看到的情况 | 建议操作 |
 | --- | --- |
 | 正在核验、待核验 | 等待本次结果。超时表示证据不足，先核对端口、隧道和线路。 |
+| 代理后端中断 | 检查本地代理是否正在运行，确认 HTTP 或混合端口没有改变。即使端口恢复，仍须通过出口核验。 |
 | 出口不符、已拦截 | 到「防护记录」核对时间和原因。恢复预期线路后，点「重新核验出口」。若有意更换出口，请在「身份空间」检测并保存新绑定。 |
 | 冷却中 | 线路连续波动，自动恢复暂时停止。等待倒计时结束，再检查出口。 |
 | 已暂停 | 手动暂停可点「核验并恢复」。若正在切换空间、检测节点或重置环境，请等待操作结束。 |
@@ -60,20 +61,26 @@
 
 ## 下载核验
 
-当前版本使用临时签名，未使用 Apple Developer ID 签名或公证。请在空目录放入安装包和 `SHA256SUMS.txt`，核对下方版本号与下载页一致。用 GitHub CLI 验证构建来源，再按完整文件名校验摘要。下载 ZIP 时将 `dmg` 改为 `zip`。
+当前版本使用临时签名，没有 Apple Developer ID 签名或公证。请手动核验并安装，系统可能提示无法验证开发者。
+
+1. 从[正式版页面](https://github.com/luvio-arlan/claude-shield/releases/latest)下载 DMG 或 ZIP，同时下载同版 `SHA256SUMS.txt`，放在同一空目录。
+2. 在该目录打开终端，确认下方版本号与下载页一致。命令需要 GitHub CLI。下载 ZIP 时将 `dmg` 改为 `zip`。
 
 ```bash
 TAG=v13.1.1
-FILE="Claude-Shield-$TAG-macOS-arm64.dmg"
-for item in "$FILE" SHA256SUMS.txt; do
-  gh attestation verify "$item" --repo luvio-arlan/claude-shield \
-    --source-ref "refs/tags/$TAG" \
-    --signer-workflow luvio-arlan/claude-shield/.github/workflows/release.yml || exit 1
-done
-shasum -a 256 "$FILE" | grep -Fxf - SHA256SUMS.txt
+(
+  set -eu
+  FILE="Claude-Shield-$TAG-macOS-arm64.dmg"
+  for item in "$FILE" SHA256SUMS.txt; do
+    gh attestation verify "$item" --repo luvio-arlan/claude-shield \
+      --source-ref "refs/tags/$TAG" \
+      --signer-workflow luvio-arlan/claude-shield/.github/workflows/release.yml
+  done
+  shasum -a 256 "$FILE" | grep -Fxf - SHA256SUMS.txt
+)
 ```
 
-最后一行应输出安装包对应的摘要和文件名。任何一步失败或没有匹配行，请停止安装。GitHub 来源证明与 Apple 公证用途不同。临时签名版请手动核验并安装，系统可能提示无法验证开发者。
+两份文件都应通过 GitHub 来源验证，最后一行应显示安装包的 SHA-256 和完整文件名。**任何一步失败或没有匹配行，请停止安装。**
 
 ## 能力边界
 

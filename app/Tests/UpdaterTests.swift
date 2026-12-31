@@ -96,8 +96,22 @@ import Network
         precondition(signed?.highlights.first?.title == "更新")
         let manual = try update([zip, sum], signed: false)
         precondition(manual != nil && manual?.zipDownloadURL == nil)
-        let large = GitHubReleaseAsset(name: zip.name, browser_download_url: zip.browser_download_url, size: .max)
-        let oversize = GitHubReleaseAsset(name: sum.name, browser_download_url: sum.browser_download_url, size: 65_537)
+        // Verify both sides of each packaging constraint against the actual client.
+        struct Limits: Decodable {
+            struct Updater: Decodable { let zip_bytes: Int; let checksums_bytes: Int }
+            let updater: Updater
+        }
+        let rootDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let data = try Data(contentsOf: rootDir.appendingPathComponent("perf/budget.json"))
+        let limits = try JSONDecoder().decode(Limits.self, from: data).updater
+        func sized(_ item: GitHubReleaseAsset, _ bytes: Int) -> GitHubReleaseAsset {
+            GitHubReleaseAsset(name: item.name, browser_download_url: item.browser_download_url, size: bytes)
+        }
+        let exact = try update([sized(zip, limits.zip_bytes), sized(sum, limits.checksums_bytes)])
+        precondition(exact?.zipDownloadURL != nil)
+        let large = sized(zip, limits.zip_bytes + 1)
+        let oversize = sized(sum, limits.checksums_bytes + 1)
         for files in [[large, sum], [zip, oversize], [zip], [sum], [zip, zip, sum], [zip, asset(sum.name, "v1.0.0")],
                       [asset(zip.name, "v1.0.0"), sum], [asset("unrelated-arm64.zip"), sum]] {
             let info = try update(files)
