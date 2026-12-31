@@ -43,7 +43,7 @@ python3 scripts/sync-version.py --check
 2. 运行 `./scripts/shield.sh release X.Y.Z`。脚本同步版本、补齐更新日志、并行运行 Rust 与 Swift 检查、提交版本并原子推送分支和带注释的标签。预演可加 `--dry-run`，会在工作区留下版本改动。
 3. [跟踪发布任务](https://github.com/luvio-arlan/claude-shield/actions/workflows/release.yml)。macOS 15（Xcode 26.3）打包和冒烟测试通过后才创建草稿。DMG、ZIP 和 `SHA256SUMS.txt` 均上传成功且版本高于当前正式版时才发布。
 
-若构建机排队超时且标签尚未发布，重跑 `gh workflow run release.yml --ref main -f release_tag=vX.Y.Z -f macos_image=macos-latest`，仍超时可改用 `xcode-27`。
+构建机排队超时会被 `requeue-on-runner-timeout` 自动重新排队（最多 4 次，并轮换镜像）；超过次数再手动执行 `gh workflow run release.yml --ref main -f release_tag=vX.Y.Z -f macos_image=macos-latest`。
 
 分别确认 [CI](https://github.com/luvio-arlan/claude-shield/actions/workflows/ci.yml) 和发布任务成功。用 `gh release view` 核对最新正式版。下载两个包和同版清单，运行 `shasum -a 256 -c SHA256SUMS.txt`。解压后按[工作流](../.github/workflows/release.yml)复核应用签名、Aegis 和核心版本。
 

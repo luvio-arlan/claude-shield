@@ -1,0 +1,79 @@
+name: Requeue on runner timeout
+
+# GitHub 托管的 macOS 构建机偶发排队超过 15 分钟，作业会被取消（steps 为空）。
+# 这不是代码问题：本工作流只在这种情况把作业重新排队，其余失败一律不重试。
+on:
+  workflow_run:
+    workflows: ["CI", "Release (macOS)"]
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  requeue:
+    name: Requeue queued-out runs
+    runs-on: ubuntu-latest
+    steps:
+      - name: Retry only runner-acquisition timeouts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_NAME: ${{ github.event.workflow_run.name }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          EVENT: ${{ github.event.workflow_run.event }}
+        run: |
+          set -euo pipefail
+          if [[ "$CONCLUSION" == "success" ]]; then
+            echo "Run succeeded; nothing to requeue."
+            exit 0
+          fi
+          jobs_json="$(gh api "repos/${REPO}/actions/runs/${RUN_ID}/jobs?filter=latest")"
+          # A job that never started has zero steps and was cancelled by the hosted-runner queue limit.
+          never_started="$(python3 - "$jobs_json" <<'PYTHON'
+          import json, sys
+          jobs = json.loads(sys.argv[1]).get("jobs", [])
+          print("yes" if jobs and all(len(j.get("steps") or []) == 0 for j in jobs) else "no")
+          PYTHON
+          )"
+          if [[ "$never_started" != "yes" ]]; then
+            echo "Failure happened inside a started job; not a queue timeout. Not retrying."
+            exit 0
+          fi
+          echo "Runner queue timeout on ${RUN_NAME} (attempt ${ATTEMPT})." >> "$GITHUB_STEP_SUMMARY"
+
+          if [[ "$RUN_NAME" == "Release (macOS)" ]]; then
+            # Push-triggered and dispatched release runs both carry the tag as head_branch.
+            if [[ "$EVENT" != "push" && "$EVENT" != "workflow_dispatch" ]] || ! [[ "$HEAD_BRANCH" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "Release run does not come from a tag ref; skipping."
+              exit 0
+            fi
+            # A fresh dispatch resets run_attempt, so cap on the number of runs for this tag instead.
+            previous="$(gh api "repos/${REPO}/actions/workflows/release.yml/runs?branch=${HEAD_BRANCH}&per_page=100" \
+              --jq "[.workflow_runs[] | select(.head_branch == \"${HEAD_BRANCH}\")] | length")"
+            if (( previous >= 4 )); then
+              echo "Already dispatched ${previous} times for ${HEAD_BRANCH}; leaving it for a human." >&2
+              exit 0
+            fi
+            # Rotate the image so the retry does not wait behind the same busy pool.
+            case "$previous" in
+              1) image="macos-latest" ;;
+              2) image="macos-15" ;;
+              *) image="xcode-27" ;;
+            esac
+            echo "Dispatching ${RUN_NAME} for ${HEAD_BRANCH} on ${image}."
+            gh workflow run release.yml --repo "$REPO" --ref "$HEAD_BRANCH" \
+              -f release_tag="${HEAD_BRANCH}" -f macos_image="${image}"
+            exit 0
+          fi
+
+          if (( ATTEMPT >= 4 )); then
+            echo "Attempt ${ATTEMPT} reached the retry cap; leaving run ${RUN_ID} for a human." >&2
+            exit 0
+          fi
+          echo "Rerunning failed jobs of run ${RUN_ID}."
+          gh run rerun "$RUN_ID" --repo "$REPO" --failed

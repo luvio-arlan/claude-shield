@@ -227,10 +227,17 @@ assemble_shield_bundle() {
   mkdir -p "${app_dir}/Contents/MacOS" "${app_dir}/Contents/Resources" "${app_dir}/Contents/Helpers"
   cp "${TOOLCHAIN_ROOT}/core/target/release/claude-shield-core" "${app_dir}/Contents/MacOS/claude-shield-core"
   chmod +x "${app_dir}/Contents/MacOS/claude-shield-core"
-  shield_swiftc -Osize -o "${app_dir}/Contents/MacOS/ClaudeShield"
+  # The two apps compile independently; overlapping them saves a full Swift frontend pass.
+  local app_pid aegis_pid failed=0
+  shield_swiftc -Osize -o "${app_dir}/Contents/MacOS/ClaudeShield" &
+  app_pid=$!
+  assemble_aegis_bundle "${app_dir}/Contents/Helpers/Aegis.app" "${version}" &
+  aegis_pid=$!
+  wait "${app_pid}" || failed=1
+  wait "${aegis_pid}" || failed=1
+  (( failed == 0 )) || return 1
   strip -x "${app_dir}/Contents/MacOS/ClaudeShield" 2>/dev/null || true
   chmod +x "${app_dir}/Contents/MacOS/ClaudeShield"
-  assemble_aegis_bundle "${app_dir}/Contents/Helpers/Aegis.app" "${version}"
   cp "${TOOLCHAIN_ROOT}/assets/cities/"city-*.heic "${app_dir}/Contents/Resources/"
   cp "${TOOLCHAIN_ROOT}/assets/guardian/"scene-*.jpg "${app_dir}/Contents/Resources/"
   build_icns "${TOOLCHAIN_ROOT}/assets/icon.png" "${app_dir}/Contents/Resources/app.icns"
