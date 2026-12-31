@@ -200,8 +200,8 @@ fn notify_profile_change(
 }
 
 pub(crate) fn read_cli_settings(path: &Path) -> std::io::Result<serde_json::Value> {
-    match fs::read(path) {
-        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+    match crate::fs_atomic::open_regular_file(path) {
+        Ok((file, _)) => Ok(serde_json::from_reader(std::io::BufReader::new(file))?),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(serde_json::json!({})),
         Err(e) => Err(e),
     }

@@ -395,6 +395,12 @@ enum RustCoreBridge {
         return CoreWorkerClient.decode(UninstallReportModel.self, from: data)
     }
 
+    static func checkUninstall() -> UninstallReportModel? {
+        // A separate verb also makes older cores reject this read-only request.
+        guard let data = runCore(["uninstall-check"], timeout: 30) else { return nil }
+        return CoreWorkerClient.decode(UninstallReportModel.self, from: data)
+    }
+
     private static func xmlEscape(_ raw: String) -> String {
         raw.replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "<", with: "&lt;")

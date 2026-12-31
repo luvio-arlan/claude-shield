@@ -1,3 +1,7 @@
+#[cfg(unix)]
+#[path = "uninstall_settings.rs"]
+mod settings;
+
 #[cfg(unix)] mod macos {
 use super::UninstallReport;
 use crate::aegis_install::{is_real_home, remove_aegis};
@@ -6,7 +10,6 @@ use crate::desktop_locale::restore_desktop_locale;
 use crate::gate_ipc::remove_gate_launch_agent;
 use crate::guard::current_uid;
 use crate::pf_guard::{disable_pf_guard, PF_ANCHOR_PATH, PF_DAEMON_PLIST};
-use crate::setup::BackupMeta;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -81,13 +84,55 @@ fn is_valid_bundle_id(bid: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
 }
 
+struct RestorePlan {
+    _lock: Option<crate::platform::OperationLock>,
+    meta: crate::setup::BackupMeta,
+    settings: Option<super::settings::Change>,
+}
+
+fn prepare(cfg: &ShieldConfig) -> Result<RestorePlan, String> {
+    let lock = if cfg.config_dir.try_exists().unwrap_or(true) {
+        Some(crate::setup::lock_idle_route(cfg)?)
+    } else { None };
+    let path = crate::desktop_locale::backup_meta_path(cfg);
+    let meta = crate::desktop_locale::load_meta_strict(&path)?;
+    let settings = super::settings::prepare(cfg, &meta)?;
+    let bin = cfg.home_dir.join(".local/bin");
+    if crate::setup::cli::owns_wrapper(&bin.join("claude")) {
+        match fs::symlink_metadata(bin.join("shield-original-claude")) {
+            Ok(m) if m.is_file() && meta.orig_claude_symlink.is_none() => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return Err("无法安全还原命令行入口，请检查 ~/.local/bin 中的备份。".into()),
+        }
+    }
+    Ok(RestorePlan { _lock: lock, meta, settings })
+}
+
+// Run before the UI requests firewall changes or touches the browser. The real
+// removal takes the same lock and rechecks everything after authorization.
+pub fn check_uninstall(cfg: &ShieldConfig) -> UninstallReport {
+    let warnings: Vec<_> = prepare(cfg).err().into_iter().collect();
+    UninstallReport { ok: warnings.is_empty(), restored: vec![], warnings }
+}
+
 pub fn run_uninstall(cfg: &ShieldConfig, remove_app: bool) -> UninstallReport {
     let mut restored = Vec::new();
     let mut warnings = Vec::new();
-
     let home = &cfg.home_dir;
     let config_dir = &cfg.config_dir;
     let agents_dir = home.join("Library/LaunchAgents");
+
+    let plan = match prepare(cfg) {
+        Ok(plan) => plan,
+        Err(e) => return UninstallReport { ok: false, restored, warnings: vec![e] },
+    };
+    let backup_meta = plan.meta;
+    if let Some(settings) = plan.settings {
+        if let Err(e) = settings.apply() {
+            return UninstallReport { ok: false, restored, warnings: vec![e] };
+        }
+        restored.push("已还原终端配置，保留后来手动修改的设置".into());
+    }
 
     let r1 = remove_launch_agent(cfg, &agents_dir.join("com.local.claude.shield.radar.plist"));
     let r2 = remove_launch_agent(cfg, &agents_dir.join("com.local.claude.shield.patrol.plist"));
@@ -147,83 +192,14 @@ pub fn run_uninstall(cfg: &ShieldConfig, remove_app: bool) -> UninstallReport {
     let _ = fs::remove_file(vault_dir.join(".metadata_never_index"));
     let _ = fs::remove_dir(&vault_dir);
 
-    let settings_path = home.join(".claude/settings.json");
-    let backup_meta: BackupMeta = fs::read_to_string(config_dir.join("backup/meta.json"))
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
-
-    let mut original = fs::read(config_dir.join("backup/settings.json.orig")).ok()
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&bytes).ok());
-    let mut preserve_backup = backup_meta.had_settings_file && original.is_none();
-    if preserve_backup {
-        warnings.push("无法读取原始终端配置，已保留备份目录".into());
-    } else if settings_path.try_exists().unwrap_or(true) {
-        let mut orig_env = original
-            .as_mut()
-            .and_then(|v| v.remove("env"))
-            .and_then(|env| match env {
-                serde_json::Value::Object(map) => Some(map),
-                _ => None,
-            });
-        match fs::read(&settings_path).and_then(|bytes| Ok(serde_json::from_slice::<serde_json::Value>(&bytes)?)) {
-            Ok(mut val) if val.is_object() => {
-                let mut touched = false;
-                if let Some(obj) = val.as_object_mut() {
-                    if let Some(env_obj) = obj.get_mut("env").and_then(|e| e.as_object_mut()) {
-                        for k in super::SHIELD_SETTINGS_ENV_KEYS {
-                            if let Some(prev) = orig_env.as_mut().and_then(|m| m.remove(*k)) {
-                                if env_obj.get(*k) != Some(&prev) {
-                                    env_obj.insert((*k).to_string(), prev);
-                                    touched = true;
-                                }
-                            } else if env_obj.remove(*k).is_some() {
-                                touched = true;
-                            }
-                        }
-                        if env_obj.is_empty() {
-                            obj.remove("env");
-                        }
-                    }
-
-                    if !backup_meta.had_sandbox_enabled {
-                        if let Some(sb_obj) = obj.get_mut("sandbox").and_then(|s| s.as_object_mut()) {
-                            if sb_obj.remove("enabled").is_some() {
-                                touched = true;
-                            }
-                            if !backup_meta.had_auto_allow_bash {
-                                sb_obj.remove("autoAllowBashIfSandboxed");
-                            }
-                            if sb_obj.is_empty() {
-                                obj.remove("sandbox");
-                            }
-                        }
-                    }
-                }
-                if touched {
-                    match serde_json::to_vec_pretty(&val).map_err(std::io::Error::from).and_then(|mut bytes| {
-                        bytes.push(b'\n');
-                        crate::fs_atomic::write_atomic(&settings_path, &bytes, 0o600)
-                    }) {
-                        Ok(()) => restored.push("已还原 ~/.claude/settings.json（恢复原有环境变量并清除注入项）".into()),
-                        Err(e) => {
-                            preserve_backup = true;
-                            warnings.push(format!("无法还原终端配置，已保留备份：{e}"));
-                        }
-                    }
-                }
-            }
-            _ => {
-                preserve_backup = true;
-                warnings.push("当前终端配置无法读取或格式无效，已保留备份".into());
-            }
-        }
-    }
-
+    let mut preserve_backup = false;
     match restore_desktop_locale(cfg, backup_meta.desktop_locale.as_ref()) {
         Ok(true) => restored.push("已还原 Claude 桌面版原有的语言与地区设置".to_string()),
         Ok(false) => {}
-        Err(e) => warnings.push(e),
+        Err(e) => {
+            preserve_backup = true;
+            warnings.push(e);
+        }
     }
 
     // Disable kernel pf guard BEFORE deleting claude-shield-core so the root helper / binary is still available.
@@ -241,30 +217,56 @@ pub fn run_uninstall(cfg: &ShieldConfig, remove_app: bool) -> UninstallReport {
     let mut removed_cli = false;
 
     let claude_wrapper = local_bin.join("claude");
-    if fs::symlink_metadata(&claude_wrapper).is_ok()
-        && crate::detect::is_shield_managed_wrapper(&claude_wrapper)
-        && fs::remove_file(&claude_wrapper).is_ok()
-    {
-        removed_cli = true;
+    if crate::setup::cli::owns_wrapper(&claude_wrapper) {
         let orig_bin = local_bin.join("shield-original-claude");
-        if orig_bin.is_file() && fs::rename(&orig_bin, &claude_wrapper).is_ok() {
-            restored.push("已恢复原生 Claude Code CLI (~/.local/bin/claude)".to_string());
-        } else if let Some(ref orig_target) = backup_meta.orig_claude_symlink {
-            if std::os::unix::fs::symlink(orig_target, &claude_wrapper).is_ok() {
-                restored.push("已恢复原生 Claude Code CLI 符号链接 (~/.local/bin/claude)".to_string());
+        let result = match fs::symlink_metadata(&orig_bin) {
+            Ok(m) if m.is_file() && backup_meta.orig_claude_symlink.is_none() =>
+                fs::rename(&orig_bin, &claude_wrapper),
+            Ok(_) => Err(std::io::Error::other("CLI 备份冲突")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if let Some(target) = &backup_meta.orig_claude_symlink {
+                    let link = local_bin.join(format!(".claude.{}.restore", std::process::id()));
+                    std::os::unix::fs::symlink(target, &link).and_then(|()| {
+                        let result = fs::rename(&link, &claude_wrapper);
+                        if result.is_err() { let _ = fs::remove_file(link); }
+                        result
+                    })
+                } else {
+                    fs::remove_file(&claude_wrapper)
+                }
+            }
+            Err(e) => Err(e),
+        };
+        match result {
+            Ok(()) => removed_cli = true,
+            Err(e) => {
+                warnings.push(format!("未能还原原有 CLI，已保留备份：{e}"));
+                return UninstallReport { ok: false, restored, warnings };
             }
         }
     }
     for name in ["claude-shield", "claude-shield-core", "claude-guard.sh", "claude-desktop-safe"] {
         let p = local_bin.join(name);
-        if fs::symlink_metadata(&p).is_ok() && fs::remove_file(&p).is_ok() {
+        let managed = if name == "claude-shield-core" {
+            config_dir.join("setup_complete").is_file()
+        } else {
+            crate::fs_atomic::read_bounded_string(&p, 8192).is_some_and(|text| {
+                text.lines().take(2).any(|line| line == "# Claude Shield Managed Wrapper"
+                    || line == "# Claude Shield Managed Wrapper (safe to source in interactive shells)")
+            })
+        };
+        if managed && fs::symlink_metadata(&p).is_ok_and(|m|m.is_file()) && fs::remove_file(&p).is_ok() {
             removed_cli = true;
         }
     }
     let guard_bin = home.join(".local/lib/claude-guard-bin");
-    if fs::symlink_metadata(&guard_bin).is_ok() && fs::remove_dir_all(&guard_bin).is_ok() {
+    let interceptor = guard_bin.join("open");
+    if crate::fs_atomic::read_bounded_string(&interceptor, 8192)
+        .is_some_and(|s| s.lines().take(3).any(|l| l == "# Claude Shield Managed Wrapper"))
+        && fs::remove_file(&interceptor).is_ok() {
         removed_cli = true;
     }
+    let _ = fs::remove_dir(&guard_bin);
     if removed_cli {
         restored.push("已移除 Claude Code CLI 代理门禁与 OAuth 弹窗拦截器".to_string());
     }
@@ -332,8 +334,11 @@ if args.count >= 2 {
         }
     }
 
-    if !preserve_backup && config_dir.exists() && fs::remove_dir_all(config_dir).is_ok() {
-        restored.push("已清理 ~/.config/claude-guard 本地配置与缓存".to_string());
+    if !preserve_backup && config_dir.exists() {
+        match fs::remove_dir_all(config_dir) {
+            Ok(()) => restored.push("已清理 ~/.config/claude-guard 本地配置与缓存".to_string()),
+            Err(e) => warnings.push(format!("未能清理本地配置与缓存：{e}")),
+        }
     }
 
     if remove_app && is_real_home(cfg) {

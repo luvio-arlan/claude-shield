@@ -651,16 +651,17 @@ extension ShieldDashboardView {
                 }
                 .help("复制不含 IP、端口与空间名称的诊断摘要，便于反馈问题")
 
-                ShieldSecondaryButton(title: "重新运行向导", icon: "sparkles", palette: palette) {
+                ShieldSecondaryButton(title: "重新运行向导", icon: "sparkles", isEnabled: !state.isSavingPreferences && !vm.isUninstalling, palette: palette) {
                     withAnimation(ShieldMotion.modalEase) {
                         state.beginWizard(snapshot: vm.snapshot, profile: vm.profileStore?.activeProfile)
                     }
                 }
 
                 ShieldGhostButton(
-                    title: "卸载并还原",
+                    title: vm.isUninstalling ? "正在还原…" : "卸载并还原",
                     icon: "arrow.uturn.backward.circle",
                     tone: .danger,
+                    isEnabled: !vm.isUninstalling && !state.isSavingPreferences,
                     palette: palette,
                     action: onUninstall
                 )

@@ -3,6 +3,7 @@ use super::{
     PROFILES_FILE,
 };
 use crate::{config::ShieldConfig, fs_atomic::write_atomic};
+use crate::fs_atomic::read_optional_text as read;
 use serde::{Deserialize, Serialize};
 use std::{
     fs, io,
@@ -45,18 +46,6 @@ fn settings_path(home: &Path, dir: &Path, id: &str) -> io::Result<PathBuf> {
         dir.join("profiles").join(id).join("claude-home")
     };
     Ok(root.join("settings.json"))
-}
-
-fn read(path: &Path) -> io::Result<Option<String>> {
-    match fs::symlink_metadata(path) {
-        Ok(m) if m.is_file() => fs::read_to_string(path).map(Some),
-        Ok(_) => Err(io::Error::other(format!(
-            "配置不是普通文件：{}",
-            path.display()
-        ))),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
-    }
 }
 
 fn restore(path: &Path, value: &Option<String>) -> io::Result<()> {

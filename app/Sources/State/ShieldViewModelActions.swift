@@ -359,58 +359,68 @@ extension ShieldViewModel {
     }
 
     func confirmAndUninstall() {
+        guard !isUninstalling else { return }
+        guard !spaceTransitionActive && !isMutatingProfile && !MihomoNodeSwitcher.shared.isSwitching else {
+            showToast("正在更新空间或线路，请稍后再卸载")
+            return
+        }
         onRequestClosePopover?()
         NSApp.activate(ignoringOtherApps: true)
 
         let confirm = NSAlert()
         confirm.alertStyle = .warning
-        confirm.messageText = "确认一键卸载并还原系统环境？"
+        confirm.messageText = "卸载 Claude Shield 并删除本机数据？"
         confirm.informativeText = """
-        Claude Shield 将为您完整还原以下所有本地修改：
+        这会删除本机的空间配置、报告、Aegis 浏览器及其登录数据。删除后无法通过重装找回，请先保存工作并备份。
 
-        • 将隐藏隔离仓中的原版 Claude.app 还原至 /Applications，并恢复启动台 / Spotlight 图标
-        • 移除 Claude Code CLI 代理门禁与 Claude 登录接管
-        • 移除 Aegis 浏览器及其独立身份数据（登录状态、Cookie、缓存）
-        • 还原 ~/.claude/settings.json 中的时区 / 语言 / 遥测 / 沙盒注入项（保留您原有配置）
-        • 关闭并清理开机自启雷达与每日自动巡检任务
-        • 清理 ~/.config/claude-guard 本地配置与缓存，并将 Claude Shield.app 移至废纸篓
+        将先检查备份，再尝试还原原版应用、命令行入口、浏览器和防火墙设置，并移除闸门及巡检任务。完成后会将 Claude Shield 移至废纸篓。
         """
-        confirm.addButton(withTitle: "一键卸载并还原")
-        confirm.addButton(withTitle: "取消")
-        if let firstBtn = confirm.buttons.first {
-            firstBtn.hasDestructiveAction = true
-        }
-
-        guard confirm.runModal() == .alertFirstButtonReturn else { return }
+        confirm.addButton(withTitle: "取消").keyEquivalent = "\r"
+        confirm.addButton(withTitle: "卸载并删除数据").hasDestructiveAction = true
+        guard confirm.runModal() == .alertSecondButtonReturn else { return }
+        isUninstalling = true
 
         Task.detached(priority: .userInitiated) {
-            let livePf = RustCoreBridge.fetchPfStatus()
-            let needsPfCleanup = livePf?.hasAnySystemArtifact ?? false
+            let check = RustCoreBridge.checkUninstall()
+            guard check?.ok == true, let livePf = RustCoreBridge.fetchPfStatus() else {
+                await MainActor.run {
+                    self.isUninstalling = false
+                    let alert = NSAlert()
+                    alert.alertStyle = .warning
+                    alert.messageText = "未开始卸载"
+                    alert.informativeText = check?.warnings.first ?? "无法确认本地备份或防火墙状态。请检查核心版本和系统权限后重试。"
+                    alert.runModal()
+                }
+                return
+            }
             var pfRestoredNote: String? = nil
-            if needsPfCleanup {
+            if livePf.hasAnySystemArtifact {
                 let pfRes = RustCoreBridge.togglePfGuardPrivileged(enable: false)
                 guard pfRes.ok else {
                     await MainActor.run {
+                        self.isUninstalling = false
                         self.showToast("需管理员授权还原系统防火墙后才能完成卸载（\(pfRes.message)）")
                     }
                     return
                 }
                 pfRestoredNote = pfRes.message
             }
-            await MainActor.run { SpaceLaunchers.removeAllDockTiles() }
             await SystemURLRouter.restorePreviousDefaultBrowser()
             let report = RustCoreBridge.runUninstall()
             guard let report, report.ok else {
                 await MainActor.run {
+                    self.isUninstalling = false
+                    self.refreshProtectionStatus()
                     let alert = NSAlert()
                     alert.alertStyle = .warning
                     alert.messageText = "还原未完成，已保留 Claude Shield"
-                    alert.informativeText = report?.warnings.joined(separator: "\n") ?? "未收到还原结果，请检查本地配置和备份后重试。"
+                    alert.informativeText = (report?.warnings.joined(separator: "\n") ?? "未收到还原结果，请检查本地配置和备份后重试。") + "\n请重新核对防火墙和默认浏览器设置。"
                     NSApp.activate(ignoringOtherApps: true)
                     alert.runModal()
                 }
                 return
             }
+            await MainActor.run { SpaceLaunchers.removeAllDockTiles() }
             var trashedApp = false
             let bundleURL = Bundle.main.bundleURL
             if bundleURL.pathExtension == "app" && FileManager.default.fileExists(atPath: bundleURL.path) {
@@ -443,6 +453,7 @@ extension ShieldViewModel {
     // MARK: - Automatic Protection (gate + Aegis) — no user-facing switches by design
 
     func runAutopilot() {
+        guard !isUninstalling else { return }
         ensureConfigWatchers()
         let rev = profileRevision, epoch = gateEpoch, pfRev = pfRevision
         Task.detached(priority: .utility) {

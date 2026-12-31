@@ -55,6 +55,21 @@ fn failed(reason: String) -> SetupReport {
     }
 }
 
+pub(crate) fn lock_idle_route(
+    cfg: &ShieldConfig,
+) -> Result<crate::platform::OperationLock, String> {
+    let route = crate::space_switch::acquire_route_op_lock(cfg)?;
+    if crate::space_switch::load_inflight(cfg).is_some()
+        || crate::node_switch_exec::load_inflight(cfg).is_some()
+        || crate::space_exit::probe_in_progress_locked(cfg)
+    {
+        return Err("正在切换或检测线路，请稍后重试。".into());
+    }
+    crate::profiles::commit::recover(&cfg.home_dir, &cfg.config_dir)
+        .map_err(|e| format!("无法恢复未完成的身份配置，已停止操作：{e}"))?;
+    Ok(route)
+}
+
 // Lock ordering matches space switching and profile edits. Re-read after acquiring
 // the lock so an in-flight form never writes its old binding to another identity.
 pub(super) fn with_route(
@@ -63,13 +78,7 @@ pub(super) fn with_route(
 ) -> SetupReport {
     let transaction = || {
         crate::fs_atomic::ensure_dir_private(&cfg.config_dir).map_err(|e| e.to_string())?;
-        let _route = crate::space_switch::acquire_route_op_lock(cfg)?;
-        if crate::space_switch::load_inflight(cfg).is_some()
-            || crate::node_switch_exec::load_inflight(cfg).is_some()
-            || crate::space_exit::probe_in_progress_locked(cfg)
-        {
-            return Err("正在切换或检测线路，请稍后再保存。".into());
-        }
+        let _route = lock_idle_route(cfg)?;
         let fresh = ShieldConfig::from_home(cfg.home_dir.clone());
         let current = crate::profiles::strict_active_profile(&fresh)?;
         apply(&fresh, &current)
@@ -83,7 +92,18 @@ impl Form {
         cfg: &ShieldConfig,
         current: &IdentityProfile,
     ) -> Result<SetupOptions, String> {
-        let first = !cfg.is_ip_configured() && current.is_primary;
+        let first = !cfg.is_ip_configured()
+            && current.is_primary
+            && !cfg
+                .config_dir
+                .join("setup_complete")
+                .try_exists()
+                .unwrap_or(true)
+            && !cfg
+                .config_dir
+                .join("profiles.json")
+                .try_exists()
+                .unwrap_or(true);
         let same = self.original.as_ref().map_or(first, |p| p == current);
         if !same {
             return Err(STALE.into());

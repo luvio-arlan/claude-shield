@@ -236,13 +236,19 @@ async fn main() {
                 }
             }
         }
+        #[cfg(target_os = "macos")]
+        "uninstall-check" => {
+            let report = claude_shield_core::uninstall::check_uninstall(&cfg);
+            println!("{}", serde_json::to_string(&report).unwrap_or_default());
+            if !report.ok { std::process::exit(1); }
+        }
         "uninstall" => {
             let remove_app = args.iter().any(|a| a == "--remove-app");
             let report = run_uninstall(&cfg, remove_app);
             if json_mode {
                 println!("{}", serde_json::to_string(&report).unwrap_or_default());
             } else {
-                println!("♻️  Claude Shield 已一键卸载并还原系统环境");
+                println!("{}", if report.ok { "Claude Shield 已完成还原" } else { "Claude Shield 还原未完成" });
                 for r in &report.restored {
                     println!("  ✅ {}", r);
                 }
@@ -250,6 +256,8 @@ async fn main() {
                     println!("  ⚠️  {}", w);
                 }
             }
+            #[cfg(target_os = "macos")]
+            if !report.ok { std::process::exit(1); }
         }
         "align-tz" => {
             let out = claude_shield_core::detect::align_active_profile_timezone_cli(&cfg, arg_value(&args, "--tz").as_deref()).await;

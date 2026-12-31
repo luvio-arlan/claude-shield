@@ -234,16 +234,16 @@ pub(crate) fn backup_meta_path(cfg: &ShieldConfig) -> PathBuf {
     cfg.config_dir.join("backup").join("meta.json")
 }
 
-fn load_meta_strict(path: &Path) -> Result<BackupMeta, String> {
-    match fs::read_to_string(path) {
-        Ok(s) => serde_json::from_str(&s)
+pub(crate) fn load_meta_strict(path: &Path) -> Result<BackupMeta, String> {
+    match crate::fs_atomic::open_regular_file(path) {
+        Ok((file, _)) => serde_json::from_reader(std::io::BufReader::new(file))
             .map_err(|e| format!("备份元数据 {} 已损坏，已跳过修改以防覆盖原值: {}", path.display(), e)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BackupMeta::default()),
         Err(e) => Err(format!("无法读取备份元数据 {}: {}", path.display(), e)),
     }
 }
 
-fn save_meta(path: &Path, meta: &BackupMeta) -> Result<(), String> {
+pub(crate) fn save_meta(path: &Path, meta: &BackupMeta) -> Result<(), String> {
     let json = serde_json::to_string_pretty(meta).map_err(|e| e.to_string())?;
     crate::fs_atomic::write_atomic(path, json.as_bytes(), 0o600)
         .map_err(|e| format!("无法写入 {}: {}", path.display(), e))

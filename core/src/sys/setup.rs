@@ -2,7 +2,8 @@
 #[cfg(unix)] use crate::config::ShieldConfig;
 #[cfg(unix)] use crate::desktop_locale::{ensure_desktop_locale_pin, DesktopLocaleBackup, DESKTOP_LOCALE_PINNED_ACTION};
 #[cfg(unix)]
-use crate::detect::{find_real_claude_cli, is_shield_managed_wrapper};
+#[path = "setup_cli.rs"]
+pub(crate) mod cli;
 #[cfg(unix)]
 use crate::gate_ipc::{install_gate_launch_agent, remove_gate_launch_agent};
 #[cfg(unix)]
@@ -15,9 +16,10 @@ mod agents;
 #[path = "setup_request.rs"]
 mod request;
 #[cfg(unix)] pub use request::run_app_setup;
+#[cfg(unix)] pub(crate) use request::lock_idle_route;
 #[cfg(unix)]
 pub(crate) use crate::setup_scripts::OAUTH_INTERCEPTOR_SCRIPT;
-#[cfg(unix)] use crate::setup_scripts::{render_cli_wrapper, render_guard_sh, render_radar_plist};
+#[cfg(unix)] use crate::setup_scripts::{render_guard_sh, render_radar_plist};
 #[cfg(unix)]
 use crate::uninstall::remove_launch_agent;
 use serde::{Deserialize, Serialize};
@@ -243,6 +245,14 @@ fn deploy(cfg: &ShieldConfig, opts: &SetupOptions, original: &crate::profiles::I
         let _ = fs::create_dir_all(d);
     }
 
+    let (prepared_cli, mut backup_meta) = match cli::prepare(cfg) {
+        Ok(prepared) => prepared,
+        Err(e) => {
+            warnings.push(format!("无法安全备份终端配置，未更改出口：{e}"));
+            return SetupReport { ok: false, actions, warnings, expected_ip: clean_ip, proxy_port: opts.proxy_port, target_tz: clean_tz };
+        }
+    };
+
     let gate_port: u16 = crate::gate_lifecycle::choose_gate_port_for_setup(cfg, opts.proxy_port);
     let effective_client_port = if opts.enable_proxy_gate { gate_port } else { opts.proxy_port };
     let clean_oauth_mode = if opts.oauth_browser_mode == "clipboard" { "clipboard" } else { "aegis" };
@@ -300,50 +310,9 @@ fn deploy(cfg: &ShieldConfig, opts: &SetupOptions, original: &crate::profiles::I
     let guard_sh = render_guard_sh(&clean_ip, opts.proxy_port, gate_port, &clean_tz);
     if let Err(e) = write_executable(&local_bin.join("claude-guard.sh"), &guard_sh) { warnings.push(e); }
 
-    let backup_meta_path = backup_dir.join("meta.json");
-    let (mut backup_meta, meta_corrupt) = match fs::read(&backup_meta_path) {
-        Ok(bytes) => match serde_json::from_slice::<BackupMeta>(&bytes) {
-            Ok(m) => (m, false),
-            Err(_) => (BackupMeta::default(), true),
-        },
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (BackupMeta::default(), false),
-        Err(_) => (BackupMeta::default(), true),
-    };
-    let mut meta_dirty = false;
-
-    let claude_bin_path = local_bin.join("claude");
-    let mut preserved_symlink_target: Option<String> = None;
-    if let Ok(lmeta) = fs::symlink_metadata(&claude_bin_path) {
-        if !is_shield_managed_wrapper(&claude_bin_path) {
-            if lmeta.file_type().is_symlink() {
-                if let Ok(raw_target) = fs::read_link(&claude_bin_path) {
-                    let raw_str = raw_target.to_string_lossy().to_string();
-                    let resolved = if raw_target.is_absolute() { raw_target } else { local_bin.join(&raw_target) };
-                    if !meta_corrupt && backup_meta.orig_claude_symlink.is_none() {
-                        backup_meta.orig_claude_symlink = Some(raw_str);
-                        meta_dirty = true;
-                    }
-                    preserved_symlink_target = Some(resolved.to_string_lossy().to_string());
-                }
-            } else if lmeta.is_file() {
-                let bak = local_bin.join("shield-original-claude");
-                if fs::symlink_metadata(&bak).is_ok() || fs::rename(&claude_bin_path, &bak).is_err() {
-                    warnings.push("无法安全备份原有 CLI，已保留原文件。请检查 ~/.local/bin。".into());
-                    return SetupReport { ok: false, actions, warnings, expected_ip: clean_ip, proxy_port: opts.proxy_port, target_tz: clean_tz };
-                }
-                preserved_symlink_target = Some(bak.to_string_lossy().to_string());
-            }
-        }
-    }
-
-    let real_claude = preserved_symlink_target
-        .or_else(|| find_real_claude_cli(home))
-        .unwrap_or_else(|| "/usr/local/bin/claude".to_string());
-    let cli_wrapper = render_cli_wrapper(&real_claude);
-    if write_executable(&claude_bin_path, &cli_wrapper).is_ok() {
-        actions.push("已部署 Claude Code CLI 代理门禁与 IPv4-Only/时区/语言硬绑定".to_string());
-    } else {
-        warnings.push("命令行入口未能正确安装，请先检查 ~/.local/bin 的权限，暂勿启动 Claude Code。".into());
+    match prepared_cli.install(cfg) {
+        Ok(()) => actions.push("已安装 Claude Code 受保护的命令行入口".into()),
+        Err(e) => warnings.push(format!("命令行入口未能安装，暂勿启动 Claude Code。{e}")),
     }
 
     let desktop_safe = "#!/usr/bin/env bash\n# Claude Shield Managed Wrapper\nset -euo pipefail\nexec \"$HOME/.local/bin/claude-shield-core\" launch-desktop \"$@\"\n";
@@ -374,42 +343,42 @@ fn deploy(cfg: &ShieldConfig, opts: &SetupOptions, original: &crate::profiles::I
             Ok(()) => actions.push(format!("已加固身份「{}」终端配置", active_prof.name)),
             Err(e) => warnings.push(format!("无法加固终端配置：{e}")),
         }
-    } else if meta_corrupt {
-        warnings.push("备份元数据损坏，已保留原备份与终端配置".into());
     } else {
+        let backup_meta_path = crate::desktop_locale::backup_meta_path(cfg);
         let settings_path = claude_dir.join("settings.json");
         let result = (|| -> std::io::Result<()> {
-            let settings_val = crate::profiles::read_cli_settings(&settings_path)?;
+            use crate::fs_atomic::read_optional_text;
+            let raw = read_optional_text(&settings_path)?;
+            let settings_val: serde_json::Value = serde_json::from_str(raw.as_deref().unwrap_or("{}"))?;
             let bytes = crate::profiles::profile_settings_bytes(settings_val.clone(), &updated_cfg, &active_prof)?;
             let orig_backup_path = backup_dir.join("settings.json.orig");
             if !backup_meta.settings_backed_up {
-                if settings_path.try_exists()? {
-                    let orig_raw = fs::read(&settings_path)?;
-                    if orig_backup_path.try_exists()? {
-                        if fs::read(&orig_backup_path)? != orig_raw {
-                            return Err(std::io::Error::other("发现未经确认的旧备份，已保留当前配置"));
-                        }
-                    } else {
-                        crate::fs_atomic::write_atomic(&orig_backup_path, &orig_raw, 0o600)?;
-                    }
-                    backup_meta.had_settings_file = true;
+                let previous = read_optional_text(&orig_backup_path)?;
+                if previous.is_some() && previous != raw {
+                    return Err(std::io::Error::other("发现未经确认的旧备份，已保留当前配置"));
                 }
+                if let (Some(text), None) = (&raw, previous) {
+                    crate::fs_atomic::write_atomic(&orig_backup_path, text.as_bytes(), 0o600)?;
+                }
+                backup_meta.had_settings_file = raw.is_some();
                 backup_meta.had_sandbox_enabled = settings_val.pointer("/sandbox/enabled").is_some();
                 backup_meta.had_auto_allow_bash = settings_val.pointer("/sandbox/autoAllowBashIfSandboxed").is_some();
                 backup_meta.settings_backed_up = true;
                 crate::fs_atomic::write_atomic(&backup_meta_path, &serde_json::to_vec_pretty(&backup_meta)?, 0o600)?;
-                meta_dirty = false;
+            } else if backup_meta.had_settings_file {
+                let backup = read_optional_text(&orig_backup_path)?;
+                if !backup.as_deref().is_some_and(|s| serde_json::from_str::<serde_json::Map<String,serde_json::Value>>(s).is_ok()) {
+                    return Err(std::io::Error::other("缺少可用的原始备份，已保留当前配置"));
+                }
+            }
+            if read_optional_text(&settings_path)? != raw {
+                return Err(std::io::Error::other("终端配置已发生变化，已保留现有文件"));
             }
             crate::fs_atomic::write_atomic(&settings_path, &bytes, 0o600)
         })();
         match result {
             Ok(()) => actions.push(format!("已加固 ~/.claude/settings.json（端口 :{}）", effective_client_port)),
             Err(e) => warnings.push(format!("无法备份或加固终端配置：{e}")),
-        }
-    }
-    if meta_dirty && !meta_corrupt {
-        if let Ok(meta_json) = serde_json::to_string_pretty(&backup_meta) {
-            let _ = crate::fs_atomic::write_atomic(&backup_meta_path, meta_json.as_bytes(), 0o600);
         }
     }
     // After the settings backup above: the pin records Claude Desktop's own values in the same meta.json.
@@ -488,13 +457,18 @@ fn deploy(cfg: &ShieldConfig, opts: &SetupOptions, original: &crate::profiles::I
 
 #[cfg(test)]
 #[cfg(unix)]
+#[path = "setup_recovery_tests.rs"]
+mod recovery_tests;
+
+#[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
     use crate::uninstall::{remove_shell_path_block, run_uninstall};
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    fn temp_home(tag: &str) -> PathBuf {
+    pub(super) fn temp_home(tag: &str) -> PathBuf {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
@@ -510,7 +484,7 @@ mod tests {
         dir
     }
 
-    fn test_options() -> SetupOptions {
+    pub(super) fn test_options() -> SetupOptions {
         SetupOptions {
             expected_ip: "45.77.12.34".to_string(),
             proxy_port: 7897,

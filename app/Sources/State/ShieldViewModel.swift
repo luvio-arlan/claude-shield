@@ -67,6 +67,7 @@ final class ShieldViewModel: ObservableObject {
     @Published var isRepairingProtection = false
     @Published var isTogglingPf: Bool = false
     @Published var isMutatingProfile: Bool = false
+    @Published var isUninstalling = false
     @Published var networkPhase: NetworkTransitionPhase = .steady
     @Published var isRetryingTransientProbe: Bool = false
     @Published var mihomoProxyState: MihomoProxyState = .unknown

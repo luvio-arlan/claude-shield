@@ -39,6 +39,15 @@ pub(crate) fn open_regular_file(path: &Path) -> std::io::Result<(fs::File, u64)>
     Ok((file, meta.len()))
 }
 
+/// Treat only a missing file as absent when taking an exact UTF-8 snapshot.
+pub(crate) fn read_optional_text(path: &Path) -> std::io::Result<Option<String>> {
+    match open_regular_file(path) {
+        Ok((file, _)) => std::io::read_to_string(file).map(Some),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 pub(crate) fn read_bounded_regular_file_io(path: &Path, max_bytes: u64) -> std::io::Result<Vec<u8>> {
     let (file, len) = open_regular_file(path)?;
     if len > max_bytes {
