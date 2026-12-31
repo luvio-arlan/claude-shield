@@ -281,6 +281,54 @@ import Foundation
             precondition(changed.signalsRouteChange(after: current) && !changed.signalsRouteChange(after: changed))
             precondition(changed.signalsRouteChange(after: current, adopting: true) == (reason != "binding_changed"))
         }
-        print("Live gate state checks passed (500 transitions, stale replies, daemon restart, cooldown DTO).")
+        // Protection readiness must stay in lockstep with defenseScore(pf:).
+        let readySnapRaw: [String: Any] = [
+            "expected_ip": "192.0.2.1", "proxy_port": 7897, "target_tz": "America/Los_Angeles",
+            "region_short": "LA", "region_full": "Los Angeles",
+            "proxy": ["ip": "192.0.2.1", "reachable": true, "loc": "US"],
+            "tun": ["ip": "192.0.2.1", "reachable": true, "loc": "US"],
+            "claude_edge": ["ip": "192.0.2.1", "reachable": true, "loc": "US"],
+            "api_edge": ["ip": "192.0.2.1", "reachable": true, "loc": "US"],
+            "api_latency": [:], "checked_at": "00:00:00",
+            "defenses": [
+                "oauth_locked": true, "original_hidden": true, "original_app_exposed": false,
+                "sandbox_enabled": true, "telemetry_disabled": true,
+                "desktop_proxy_bound": true, "desktop_quic_disabled": true, "desktop_webrtc_locked": true,
+                "unprotected_cli_pids": [], "cli_ready": true,
+                "login_item_enabled": true, "daily_patrol_enabled": true
+            ]
+        ]
+        let readySnap = try decoder.decode(TelemetrySnapshot.self, from: JSONSerialization.data(withJSONObject: readySnapRaw))
+        let readyInput = ProtectionReadiness.Input(snapshot: readySnap, pf: on, aegis: nil,
+                                                    systemURLRouterActive: true, firewallBusy: false, hideOriginalBusy: false)
+        let readyItems = ProtectionReadiness.build(readyInput)
+        precondition(readyItems.count == TelemetrySnapshot.defenseCount)
+        precondition(ProtectionReadiness.score(readyItems) == readySnap.defenseScore(pf: on))
+        precondition(ProtectionReadiness.pendingActions(readyItems).isEmpty)
+        let degradedSnap = readySnap.replacingDefenses(LocalDefenseModel(
+            oauth_locked: false, original_hidden: false, original_app_exposed: true, hide_original_enabled: true,
+            sandbox_enabled: false, telemetry_disabled: false, desktop_pid: nil, desktop_pids: [],
+            desktop_proxy_bound: true, desktop_bypass_locked: true, desktop_quic_disabled: true, desktop_webrtc_locked: true,
+            active_cli_pids: [], unprotected_cli_pids: [], unprotected_cli_details: [], cli_ready: false,
+            login_item_enabled: false, daily_patrol_enabled: false, gate_running: true, gate_mode: "open",
+            pf_guard_configured: false, usage: nil
+        ))
+        let degraded = ProtectionReadiness.build(ProtectionReadiness.Input(
+            snapshot: degradedSnap, pf: off, aegis: nil,
+            systemURLRouterActive: false, firewallBusy: false, hideOriginalBusy: false))
+        precondition(ProtectionReadiness.score(degraded) == degradedSnap.defenseScore(pf: off))
+        precondition(ProtectionReadiness.pendingActions(degraded).count == degraded.count - ProtectionReadiness.score(degraded))
+        precondition(ProtectionReadiness.headline(degraded).contains("可以补强"))
+        precondition(ProtectionReadiness.headline(readyItems).contains("全部 9 项"))
+        precondition(ProtectionReadiness.build(readyInput).allSatisfy { $0.title.isEmpty == false && $0.detail.isEmpty == false })
+        let report = DiagnosticsSummary.render(DiagnosticsSummary.Input(
+            appVersion: "13.0.0", coreVersion: "13.0.0", osVersion: "macOS 15.0",
+            snapshot: readySnap, gate: cooled, pf: on, purity: try purityWith([:]), checklist: degraded))
+        precondition(report.contains("13.0.0") && report.contains("防护项："))
+        precondition(!report.contains("192.0.2.1"), "Diagnostics must never include the exit IP")
+        precondition(report.contains("已隐去 IP"))
+        precondition(DiagnosticsSummary.pfStateText(on).contains("20 条规则"))
+        precondition(DiagnosticsSummary.gateStateText(cooled).hasPrefix("已拦截"))
+        print("Live gate state checks passed (500 transitions, stale replies, daemon restart, cooldown DTO, readiness checklist, diagnostics).")
     }
 }

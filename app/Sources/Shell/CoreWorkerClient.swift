@@ -14,13 +14,29 @@ final class CoreWorkerClient: @unchecked Sendable {
 
     private init() {}
 
+    /// Per-thread `JSONDecoder` so concurrent FFI replies never share mutable decode state,
+    /// while hot ticks avoid reallocating lookup tables on every call.
+    private static let decoderKey = "com.local.claude.shield.jsonDecoder"
+
+    static func decoder() -> JSONDecoder {
+        let dict = Thread.current.threadDictionary
+        if let existing = dict[decoderKey] as? JSONDecoder { return existing }
+        let created = JSONDecoder()
+        dict[decoderKey] = created
+        return created
+    }
+
+    static func decode<T: Decodable>(_ type: T.Type, from data: Data) -> T? {
+        try? decoder().decode(type, from: data)
+    }
+
     private func decodeFFI<T: Decodable>(_ rawPtr: UnsafeMutablePointer<CChar>?, as type: T.Type) -> T? {
         guard let ptr = rawPtr else { return nil }
         defer { claude_shield_free_string(ptr) }
         let len = strlen(ptr)
         guard len > 0 else { return nil }
         let data = Data(bytesNoCopy: ptr, count: len, deallocator: .none)
-        return try? JSONDecoder().decode(type, from: data)
+        return Self.decode(type, from: data)
     }
 
     private struct SupersededProbeReply: Decodable {
@@ -35,11 +51,10 @@ final class CoreWorkerClient: @unchecked Sendable {
         let len = strlen(ptr)
         guard len > 0 else { return .unavailable }
         let data = Data(bytesNoCopy: ptr, count: len, deallocator: .none)
-        let decoder = JSONDecoder()
-        if let snap = try? decoder.decode(TelemetrySnapshot.self, from: data) {
+        if let snap = Self.decode(TelemetrySnapshot.self, from: data) {
             return .snapshot(snap)
         }
-        if let marker = try? decoder.decode(SupersededProbeReply.self, from: data), marker.superseded == true {
+        if let marker = Self.decode(SupersededProbeReply.self, from: data), marker.superseded == true {
             return .superseded
         }
         return .unavailable
@@ -124,6 +139,11 @@ final class CoreWorkerClient: @unchecked Sendable {
 
     func fetchGateDaemonStatus() -> ProxyGateStatusModel? {
         decodeFFI(claude_shield_gate_daemon_status_json(), as: ProxyGateStatusModel.self)
+    }
+
+    /// One FFI crossing for gate + firewall + Aegis + identities (replaces four separate reads).
+    func fetchProtectionStatus() -> ProtectionStatusBatchModel? {
+        decodeFFI(claude_shield_protection_status_json(), as: ProtectionStatusBatchModel.self)
     }
 
     private func isSafeCStr(_ s: String?) -> Bool {

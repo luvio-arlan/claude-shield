@@ -18,6 +18,7 @@ char *claude_shield_kill_claude_json(bool include_cli);
 char *claude_shield_kill_pids_json(const char *csv_pids);
 char *claude_shield_usage_guard_json(const char *action, const char *arg);
 char *claude_shield_gate_daemon_status_json(void);
+char *claude_shield_protection_status_json(void);
 char *claude_shield_gate_watch_next_json(void);
 char *claude_shield_gate_daemon_control_json(const char *action, const char *reason);
 char *claude_shield_pf_status_json(void);

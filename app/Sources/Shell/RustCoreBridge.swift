@@ -34,13 +34,13 @@ enum RustCoreBridge {
     static func loadCachedTelemetry() -> TelemetrySnapshot? {
         let url = cacheDir.appendingPathComponent("last_telemetry.json")
         guard let data = try? Data(contentsOf: url) else { return nil }
-        return try? JSONDecoder().decode(TelemetrySnapshot.self, from: data)
+        return CoreWorkerClient.decode(TelemetrySnapshot.self, from: data)
     }
 
     static func loadCachedPurity() -> PurityReport? {
         let url = cacheDir.appendingPathComponent("last_purity.json")
         guard let data = try? Data(contentsOf: url) else { return nil }
-        return try? JSONDecoder().decode(PurityReport.self, from: data)
+        return CoreWorkerClient.decode(PurityReport.self, from: data)
     }
 
     /// Fallback CLI path (the worker is down). A wedged child must never pin the calling thread —
@@ -100,7 +100,7 @@ enum RustCoreBridge {
         case .unavailable:
             let args = mode == .light ? ["telemetry", "--light"] : ["telemetry"]
             guard let data = runCore(args) else { return nil }
-            return try? JSONDecoder().decode(TelemetrySnapshot.self, from: data)
+            return CoreWorkerClient.decode(TelemetrySnapshot.self, from: data)
         }
     }
 
@@ -109,7 +109,7 @@ enum RustCoreBridge {
             return defenses
         }
         guard let data = runCore(["defenses"]) else { return nil }
-        return try? JSONDecoder().decode(LocalDefenseModel.self, from: data)
+        return CoreWorkerClient.decode(LocalDefenseModel.self, from: data)
     }
 
     static func fetchPurity() -> PurityReport? {
@@ -117,7 +117,7 @@ enum RustCoreBridge {
             return report
         }
         guard let data = runCore(["purity", "--json"]) else { return nil }
-        return try? JSONDecoder().decode(PurityReport.self, from: data)
+        return CoreWorkerClient.decode(PurityReport.self, from: data)
     }
 
     static func runPatrol(notify: Bool, autoKill: Bool) -> PatrolReportModel? {
@@ -129,7 +129,7 @@ enum RustCoreBridge {
         if !autoKill { args.append("--no-kill") }
         // `--notify` retries an offline network for up to 15 min (LaunchAgent path): cap it here.
         guard let data = runCore(args, timeout: 120) else { return nil }
-        return try? JSONDecoder().decode(PatrolReportModel.self, from: data)
+        return CoreWorkerClient.decode(PatrolReportModel.self, from: data)
     }
 
     static func fetchGate(resetPool: Bool = false) -> GateResultModel? {
@@ -137,7 +137,7 @@ enum RustCoreBridge {
             return gate
         }
         guard let data = runCore(["gate", "--json"]) else { return nil }
-        return try? JSONDecoder().decode(GateResultModel.self, from: data)
+        return CoreWorkerClient.decode(GateResultModel.self, from: data)
     }
 
     static func launchDesktop(verifiedIP: String, profileID: String, proxyPort: Int) -> LaunchDesktopOutcomeModel? {
@@ -185,7 +185,7 @@ enum RustCoreBridge {
             return items
         }
         guard let data = runCore(["hide-original", "--json"]),
-              let items = try? JSONDecoder().decode([String].self, from: data) else {
+              let items = CoreWorkerClient.decode([String].self, from: data) else {
             return []
         }
         return items
@@ -207,7 +207,7 @@ enum RustCoreBridge {
             args.append(contentsOf: ["--port", String(port)])
         }
         guard let data = runCore(args) else { return nil }
-        return try? JSONDecoder().decode(DetectResultModel.self, from: data)
+        return CoreWorkerClient.decode(DetectResultModel.self, from: data)
     }
 
     static func runSetup(
@@ -245,7 +245,7 @@ enum RustCoreBridge {
         if !gateBlockTelemetry { args.append("--no-telemetry-block") }
         // Setup installs LaunchAgents, syncs Aegis and verifies the gate: allow it real time.
         guard let data = runCore(args, timeout: 300) else { return nil }
-        return try? JSONDecoder().decode(SetupReportModel.self, from: data)
+        return CoreWorkerClient.decode(SetupReportModel.self, from: data)
     }
 
     static func preemptProbes() {
@@ -254,6 +254,10 @@ enum RustCoreBridge {
 
     static func fetchGateDaemonStatus() -> ProxyGateStatusModel? {
         CoreWorkerClient.shared.fetchGateDaemonStatus()
+    }
+
+    static func fetchProtectionStatus() -> ProtectionStatusBatchModel? {
+        CoreWorkerClient.shared.fetchProtectionStatus()
     }
 
     @discardableResult
@@ -407,7 +411,7 @@ enum RustCoreBridge {
 
     static func runUninstall() -> UninstallReportModel? {
         guard let data = runCore(["uninstall", "--json"], timeout: 300) else { return nil }
-        return try? JSONDecoder().decode(UninstallReportModel.self, from: data)
+        return CoreWorkerClient.decode(UninstallReportModel.self, from: data)
     }
 
     private static func xmlEscape(_ raw: String) -> String {

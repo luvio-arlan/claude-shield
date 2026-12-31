@@ -631,6 +631,11 @@ extension ShieldDashboardView {
 
                 Spacer(minLength: 10)
 
+                ShieldSecondaryButton(title: "复制诊断", icon: "doc.on.doc", palette: palette) {
+                    vm.copyDiagnostics()
+                }
+                .help("复制不含 IP、端口与空间名称的诊断摘要，便于反馈问题")
+
                 ShieldSecondaryButton(title: "重新运行向导", icon: "sparkles", palette: palette) {
                     withAnimation(ShieldMotion.modalEase) {
                         state.onboardingStep = 0

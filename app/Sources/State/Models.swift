@@ -583,6 +583,13 @@ struct ProtectionReportModel: Codable, Sendable {
     let warnings: [String]
 }
 
+struct ProtectionStatusBatchModel: Codable, Sendable {
+    let gate: ProxyGateStatusModel?
+    let pf: PfGuardStatusModel?
+    let aegis: AegisStatusModel?
+    let profiles: ProfileStoreModel?
+}
+
 // MARK: - Multi-Identity Spaces
 
 struct IdentityProfileModel: Codable, Sendable, Identifiable, Equatable {

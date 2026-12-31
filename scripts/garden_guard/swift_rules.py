@@ -82,9 +82,11 @@ def _check_app_lifecycle_and_vm(errors: list[str]) -> None:
 
 
 def _check_honest_ui_and_ffi_link(all_swift: str, errors: list[str]) -> None:
+    radar_ui = read_text(app_file("DashboardRadarSection.swift")) + read_text(app_file("DashboardProtectionSection.swift"))
     router_ok = all((
         "isSystemURLRouterActive" in read_text(app_file("DashboardBrowserSection.swift")),
-        "isDesktopLoginTakeoverVerified" in read_text(app_file("DashboardRadarSection.swift")),
+        "isSystemURLRouterActive" in radar_ui,
+        "isDesktopLoginTakeoverVerified" in radar_ui or "ProtectionReadiness.build" in radar_ui,
         "isDesktopLoginTakeoverVerified" in read_text(app_file("PopoverSections.swift")),
     ))
     if not router_ok:

@@ -48,6 +48,15 @@ struct LaunchCheckRevision: Equatable, Sendable {
     }
 }
 
+/// Parsed once: launch checks and popover renders compare many cached timestamps.
+let purityTimestampFormatter: DateFormatter = {
+    let formatter = DateFormatter()
+    formatter.calendar = Calendar(identifier: .gregorian)
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+    return formatter
+}()
+
 extension LaunchGuardContext {
     var apiSkipped: Bool { apiProbe == nil && !gateOK && edgeIP != nil }
     var routeAnomalyCount: Int {
@@ -73,11 +82,7 @@ extension LaunchGuardContext {
         guard !currentIP.isEmpty, currentIP != "无法连通" else { return nil }
         let matching = cached?.exit_ip == currentIP ? cached : nil
         let isFresh: (PurityReport) -> Bool = { report in
-            let formatter = DateFormatter()
-            formatter.calendar = Calendar(identifier: .gregorian)
-            formatter.locale = Locale(identifier: "en_US_POSIX")
-            formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
-            guard let date = formatter.date(from: report.checked_at) else { return false }
+            guard let date = purityTimestampFormatter.date(from: report.checked_at) else { return false }
             return (0..<14_400).contains(-date.timeIntervalSinceNow)
         }
         if ignoringWarnings {

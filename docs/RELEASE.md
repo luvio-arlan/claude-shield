@@ -13,7 +13,7 @@ shasum -a 256 Claude-Shield-v*-macOS-arm64.*
 cat SHA256SUMS.txt
 ```
 
-按**完整文件名**找到清单中对应的一行，核对全部 64 位十六进制字符。若不一致，请停止安装。校验值只能确认文件与清单相符，不能代替开发者签名或公证。
+按**完整文件名**核对清单中对应的 64 位十六进制字符，不一致请停止安装。校验值不能代替开发者签名或公证。
 
 需要回退时，从[全部版本](https://github.com/luvio-arlan/claude-shield/releases)选择上一个稳定版，按同样的步骤校验。保存工作并退出应用，重新安装后检查主程序、Aegis 和闸门版本及放行状态。
 
@@ -43,7 +43,7 @@ python3 scripts/sync-version.py --check
 2. 运行 `./scripts/shield.sh release X.Y.Z`。脚本同步版本、补齐更新日志、并行运行 Rust 与 Swift 检查、提交版本并原子推送分支和带注释的标签。预演可加 `--dry-run`，会在工作区留下版本改动。
 3. [跟踪发布任务](https://github.com/luvio-arlan/claude-shield/actions/workflows/release.yml)。macOS 15（Xcode 26.3）打包和冒烟测试通过后才创建草稿。DMG、ZIP 和 `SHA256SUMS.txt` 均上传成功且版本高于当前正式版时才发布。
 
-若构建机排队超时，确认原任务已结束、标签尚未正式发布，再执行 `gh workflow run release.yml --ref main -f release_tag=vX.Y.Z -f macos_image=macos-latest`。若仍因容量不足超时，可将 `macos_image` 改为 `xcode-27`。所有镜像均核对 arm64 架构，沿用原标签和全部检查。
+若构建机排队超时且标签尚未发布，重跑 `gh workflow run release.yml --ref main -f release_tag=vX.Y.Z -f macos_image=macos-latest`，仍超时可改用 `xcode-27`。
 
 分别确认 [CI](https://github.com/luvio-arlan/claude-shield/actions/workflows/ci.yml) 和发布任务成功。用 `gh release view` 核对最新正式版。下载两个包和同版清单，运行 `shasum -a 256 -c SHA256SUMS.txt`。解压后按[工作流](../.github/workflows/release.yml)复核应用签名、Aegis 和核心版本。
 

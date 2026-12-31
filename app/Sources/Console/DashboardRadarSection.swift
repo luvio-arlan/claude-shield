@@ -9,10 +9,6 @@ extension ShieldDashboardView {
             GridItem(.flexible(), spacing: 14),
             GridItem(.flexible(), spacing: 14)
         ]
-        let matrixCols = Array(
-            repeating: GridItem(.flexible(), spacing: 14),
-            count: useThreeMatrixCols ? 3 : 2
-        )
 
         return VStack(alignment: .leading, spacing: 16) {
             // Hero Status Banner
@@ -186,99 +182,17 @@ extension ShieldDashboardView {
                 ShieldLatencyAreaCard(metrics: vm.snapshot.api_latency, palette: palette)
             }
 
-            // Clickable Local Defense Matrix
-            VStack(alignment: .leading, spacing: 11) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text("防护项目")
-                        .font(ShieldType.body2Semibold)
-                        .foregroundColor(labelColor)
-                    Spacer()
-                    Text("\(vm.defenseProgress) 项已启用")
-                        .font(ShieldType.monoCaption)
-                        .foregroundColor(vm.showsSafe && vm.snapshot.defenseScore(pf: vm.pfStatus) == TelemetrySnapshot.defenseCount ? safeGreen : warnAmber)
+            // Protection checklist: nine items, one tap each, one-tap repair for auto-fixable ones
+            ProtectionChecklistCard(
+                items: vm.protectionChecklist,
+                columns: useThreeMatrixCols ? 3 : 2,
+                palette: palette,
+                isBusy: vm.isAuditing || vm.isTogglingPf || vm.isHidingOriginalApp,
+                onAction: { handleProtectionAction($0) },
+                onRepairAll: {
+                    if vm.runProtectionRepair() == nil { vm.showToast("暂无可直接修复的项目") }
                 }
-
-                let d = vm.snapshot.defenses
-                let fp = vm.freshPurity
-                let tzKnown = fp?.ip_timezone != nil
-                let tzOK = tzKnown && (fp?.timezone_aligned ?? false)
-                LazyVGrid(columns: matrixCols, spacing: 14) {
-                    DashboardDefenseTile(
-                        icon: "globe.americas.fill",
-                        title: "时区与语言",
-                        value: tzKnown ? "\(vm.snapshot.region_short) · en-US" : "时区待体检确认",
-                        ok: tzOK,
-                        dim: !tzKnown,
-                        palette: palette
-                    ) {
-                        withAnimation(ShieldMotion.snappySpring) { nav.selectedSection = tzOK ? .purity : .spaces }
-                    }
-
-                    let wantsAegisOAuth = vm.aegisStatus?.oauth_takeover ?? true
-                    DashboardDefenseTile(
-                        icon: "person.badge.key.fill",
-                        title: "Claude 登录",
-                        value: !d.oauth_locked
-                            ? "未接管"
-                            : (wantsAegisOAuth
-                                ? (vm.isSystemURLRouterActive ? "在 Aegis 中打开" : "待确认默认路由")
-                                : "仅复制链接"),
-                        ok: vm.isDesktopLoginTakeoverVerified,
-                        palette: palette
-                    ) {
-                        withAnimation(ShieldMotion.snappySpring) { nav.selectedSection = .browser }
-                    }
-
-                    DashboardDefenseTile(
-                        icon: "eye.slash.fill",
-                        title: "原版防误触",
-                        value: d.original_hidden ? "已安全隐藏" : (d.original_app_exposed ? "暴露在应用栏" : "未安装原版"),
-                        ok: d.original_hidden || !d.original_app_exposed,
-                        palette: palette
-                    ) {
-                        if d.original_app_exposed {
-                            vm.hideOriginalAppNow()
-                        } else {
-                            withAnimation(ShieldMotion.snappySpring) { nav.selectedSection = .settings }
-                        }
-                    }
-
-                    DashboardDefenseTile(
-                        icon: "cube.transparent.fill",
-                        title: "系统沙盒与隐私",
-                        value: (d.sandbox_enabled && d.telemetry_disabled) ? "已开启" : "部分未启",
-                        ok: d.sandbox_enabled && d.telemetry_disabled,
-                        palette: palette
-                    ) {
-                        withAnimation(ShieldMotion.snappySpring) { nav.selectedSection = .settings }
-                    }
-
-                    DashboardDefenseTile(
-                        icon: "desktopcomputer",
-                        title: "Claude 桌面版",
-                        value: d.desktop_pid.map { vm.snapshot.desktopUnprotected ? "未绑定 · #\($0)" : "保护中 · #\($0)" } ?? "未运行",
-                        ok: !vm.snapshot.desktopUnprotected,
-                        dim: !vm.snapshot.desktopRunning,
-                        palette: palette
-                    ) {
-                        onLaunchClaude()
-                    }
-
-                    DashboardDefenseTile(
-                        icon: "terminal.fill",
-                        title: "Claude Code",
-                        value: vm.snapshot.hasUnprotectedCLI
-                            ? "发现未保护进程"
-                            : (vm.snapshot.hasActiveCLI
-                                ? "守护中 · \(d.activeCLIPIDs.count) 个进程"
-                                : (d.cli_ready ? "本地门禁就绪" : "待配置")),
-                        ok: d.cli_ready && !vm.snapshot.hasUnprotectedCLI,
-                        palette: palette
-                    ) {
-                        withAnimation(ShieldMotion.snappySpring) { nav.selectedSection = .settings }
-                    }
-                }
-            }
+            )
 
             // Two Core Protection Toggles
             LazyVGrid(columns: twoEqualCols, spacing: 14) {
@@ -377,58 +291,5 @@ extension ShieldDashboardView {
         .padding(.vertical, 16)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .shieldGlassCard(radius: 14, shadowRadius: 5, shadowY: 1.5, palette: palette)
-    }
-}
-
-private struct DashboardDefenseTile: View {
-    let icon: String
-    let title: String
-    let value: String
-    let ok: Bool
-    var dim: Bool = false
-    let palette: ShieldPalette
-    let action: () -> Void
-
-    @StateObject private var hover = LocalState(false)
-
-    var body: some View {
-        let tint: Color = dim ? palette.subtleLabelColor : (ok ? palette.safeGreen : palette.warnAmber)
-        Button(action: action) {
-            HStack(spacing: 11) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(tint.opacity(palette.isDark ? 0.15 : 0.09))
-                        .frame(width: 36, height: 36)
-                    Image(systemName: icon)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundColor(tint)
-                }
-                VStack(alignment: .leading, spacing: 2.5) {
-                    Text(title)
-                        .font(ShieldType.captionMedium)
-                        .foregroundColor(palette.labelColor)
-                        .lineLimit(1)
-                    Text(value)
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundColor(dim ? palette.labelColor : palette.inkPrimary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .shieldGlassCard(
-                radius: 12,
-                fill: hover.value ? palette.cardSurfaceHover : palette.cardSurface,
-                border: hover.value ? AnyShapeStyle(palette.borderHover) : nil,
-                shadowRadius: 5,
-                shadowY: 1.5,
-                palette: palette
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        }
-        .buttonStyle(ShieldTonalPressStyle(pressedBrightness: -0.02))
-        .onHover { h in withAnimation(ShieldMotion.hoverEase) { hover.value = h } }
     }
 }

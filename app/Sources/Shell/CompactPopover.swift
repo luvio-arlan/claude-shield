@@ -92,6 +92,7 @@ extension ShieldPopoverView {
                 standardPopover = true
             }
             Button("网络体检") { vm.openDashboard(section: .purity, isFirstRun: false) }
+            Button("复制诊断信息") { vm.copyDiagnostics() }
             if !vm.visibleUsageFindings.isEmpty {
                 Button("查看用量提醒") {
                     vm.selectedTab = .radar
