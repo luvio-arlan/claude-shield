@@ -283,6 +283,12 @@ fn install_into(src: &Path, dst: &Path, register: bool) -> Result<(), String> {
     Ok(())
 }
 
+// A concurrently spawned child may retain a duplicate until exec. Release
+// ownership at the end of the operation even when that duplicate is still open.
+fn acquire_sync_lock(file: fs::File) -> Result<crate::platform::OperationLock, fs::TryLockError> {
+    crate::platform::OperationLock::try_acquire(file)
+}
+
 fn prune_duplicate_bundle(cfg: &ShieldConfig, dup: &Path, keep: &Path) -> bool {
     let Ok(meta) = fs::symlink_metadata(dup) else {
         return false;
@@ -320,11 +326,11 @@ pub fn sync_aegis_bundle(cfg: &ShieldConfig, src: &Path) -> Result<Option<PathBu
 
     let lock_file = crate::platform::open_private_lock(&cfg.config_dir.join("aegis/sync.lock"))
         .map_err(|e| format!("无法获取 Aegis 同步锁: {}", e))?;
-    match lock_file.try_lock() {
-        Ok(()) => {}
+    let _sync_lock = match acquire_sync_lock(lock_file) {
+        Ok(guard) => guard,
         Err(fs::TryLockError::WouldBlock) => return Ok(None),
         Err(e) => return Err(format!("无法锁定 Aegis 同步状态: {}", e)),
-    }
+    };
 
     let sys_present = path_present(&system_dst);
     let usr_present = path_present(&user_dst);
@@ -591,6 +597,23 @@ mod tests {
         assert_eq!(sync_aegis_bundle(&cfg, &src_v2).unwrap().as_deref(), Some(usr_dst.as_path()));
         assert!(bundles_identical(&src_v2, &usr_dst));
         assert!(!sys_dst.exists(), "must not create a second copy in /Applications");
+    }
+
+    #[test]
+    fn inherited_descriptor_cannot_delay_the_next_aegis_update() {
+        let root = crate::TestTempPath(temp_root("inherited"));
+        let cfg = ShieldConfig::from_home(root.join("home"));
+        let src = fake_bundle(&root.join("embedded"), "7.2.2", b"updated");
+        let [dst, _] = installed_app_candidates(&cfg);
+        fake_bundle(dst.parent().unwrap(), "7.2.1", b"old");
+        let file = crate::platform::open_private_lock(&cfg.config_dir.join("aegis/sync.lock")).unwrap();
+        let inherited = file.try_clone().unwrap();
+        let guard = acquire_sync_lock(file).unwrap();
+        assert!(sync_aegis_bundle(&cfg, &src).unwrap().is_none());
+        drop(guard);
+        assert_eq!(sync_aegis_bundle(&cfg, &src).unwrap(), Some(dst.clone()));
+        assert!(bundles_identical(&src, &dst));
+        drop(inherited);
     }
 
     #[test]
