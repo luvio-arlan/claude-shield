@@ -638,9 +638,14 @@ pub(crate) async fn wait_and_auto_reverify(
         Some(rem) => rem.min(FLAP_COOLDOWN),
         None => Duration::from_millis(REVERIFY_BACKOFF_MS[(*attempt).min(REVERIFY_BACKOFF_MS.len() - 1)]),
     };
+    // Counter updates must not restart a pending retry or its settle timer.
+    let changed = async {
+        while rt.current_mode_seq() == closed_seq && signal_rx.changed().await.is_ok() {}
+    };
+    tokio::pin!(changed);
     let woken = tokio::select! {
         _ = shutdown_rx.changed() => return *shutdown_rx.borrow(),
-        _ = signal_rx.changed() => return false,
+        _ = &mut changed => { *attempt = 0; return false; }
         _ = wake.notified() => true,
         _ = tokio::time::sleep(delay) => false,
     };
@@ -648,7 +653,7 @@ pub(crate) async fn wait_and_auto_reverify(
         *attempt = 0;
         tokio::select! {
             _ = shutdown_rx.changed() => return *shutdown_rx.borrow(),
-            _ = signal_rx.changed() => return false,
+            _ = &mut changed => { *attempt = 0; return false; }
             _ = tokio::time::sleep(WAKE_REVERIFY_SETTLE) => {}
         }
     }
@@ -667,11 +672,7 @@ pub(crate) async fn wait_and_auto_reverify(
     let verdict = tokio::select! {
         biased;
         _ = shutdown_rx.changed() => return *shutdown_rx.borrow(),
-        _ = async {
-            loop {
-                if signal_rx.changed().await.is_err() || rt.current_mode_seq() != closed_seq { break; }
-            }
-        } => return false,
+        _ = &mut changed => { *attempt = 0; return false; }
         _ = wake.notified() => { *attempt = 0; return false; }
         result = crate::gate_supervisor::verify_exit_for_restore_with_client(verifier, target_port, warm.as_ref(), reason.as_deref()) => result,
     };

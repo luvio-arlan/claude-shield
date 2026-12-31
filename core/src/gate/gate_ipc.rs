@@ -49,6 +49,9 @@ pub struct ProxyGateStatus {
     pub daemon_pid: Option<u32>,
     #[serde(default)]
     pub status_revision: Option<u64>,
+    /// Changes on every cut, even if repeated holds have identical reasons.
+    #[serde(default)]
+    pub cut_revision: Option<u64>,
     pub recent_audit: Vec<GateAuditEntry>,
     /// Claude connections the upstream proxy refused or could not reach (lifetime counter).
     #[serde(default)]
@@ -95,6 +98,7 @@ impl ProxyGateStatus {
             telemetry_block_enabled: cfg.gate_block_telemetry,
             daemon_pid: None,
             status_revision: None,
+            cut_revision: None,
             recent_audit: Vec::new(),
             upstream_errors: 0,
             upstream_failing: false,

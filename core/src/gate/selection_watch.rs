@@ -172,6 +172,10 @@ async fn selection_changed(rt: &GateRuntime, seq: u64) {
     }
 }
 
+fn retry_delay(failures: u32) -> Duration {
+    Duration::from_millis((100_u64 << failures.min(5)).min(2000))
+}
+
 pub(crate) static CONNECTING: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
 pub(crate) async fn watch(rt: Arc<GateRuntime>, home: std::path::PathBuf) {
@@ -179,12 +183,14 @@ pub(crate) async fn watch(rt: Arc<GateRuntime>, home: std::path::PathBuf) {
     let mut stop = rt.subscribe_shutdown();
     let mut previous = None;
     let mut upstream = 0;
+    let mut failures = 0_u32;
     let mut busy_until = std::time::Instant::now();
     while !*stop.borrow() {
         let seq = rt.current_mode_seq();
         let (mode, port, _) = rt.fast_control();
         if upstream != port {
             previous = None;
+            failures = 0;
             upstream = port;
         }
         let mut delay = if previous.is_some() && rt.active_tunnels() > 0 {
@@ -204,6 +210,7 @@ pub(crate) async fn watch(rt: Arc<GateRuntime>, home: std::path::PathBuf) {
             .ok()
             .flatten();
             if let Some(current) = current {
+                failures = 0;
                 if rt.current_mode_seq() != seq {
                     continue;
                 }
@@ -219,6 +226,10 @@ pub(crate) async fn watch(rt: Arc<GateRuntime>, home: std::path::PathBuf) {
                 } else {
                     Duration::from_millis(300)
                 };
+            } else if previous.is_some() && rt.active_tunnels() == 0 {
+                // Keep the last good selection. A failed read is never a cut.
+                delay = retry_delay(failures);
+                failures = failures.saturating_add(1);
             }
         }
         tokio::select! {
@@ -232,6 +243,12 @@ pub(crate) async fn watch(rt: Arc<GateRuntime>, home: std::path::PathBuf) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transient_read_retries_promptly_then_backs_off() {
+        assert_eq!([0, 1, 2, 3, 4, 5, u32::MAX].map(|n| retry_delay(n).as_millis()),
+                   [100, 200, 400, 800, 1600, 2000, 2000]);
+    }
 
     #[test]
     fn delayed_accept_is_rechecked_and_an_unverified_peer_is_never_used() {

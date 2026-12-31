@@ -237,10 +237,11 @@ extension ShieldViewModel {
         handleGatePush(status)
     }
 
-    func scheduleGateProbe() {
+    func scheduleGateProbe(finishingCheck: Bool = false) {
         gateProbeTask?.cancel()
         gateProbeTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 45_000_000)
+            try? await Task.sleep(nanoseconds: finishingCheck ? 500_000_000 : 45_000_000)
+            if finishingCheck && self?.showsSafe == true { return }
             guard !Task.isCancelled, let self, !self.isSystemAsleep, self.isPathSatisfied else { return }
             self.refresh(force: true, mode: .light, resetPool: true, skipApiOverride: true)
         }
@@ -300,7 +301,7 @@ extension ShieldViewModel {
         guard status.canFollow(prev) else { return }
         let modeChanged = prev?.mode != status.mode || prev?.running != status.running
             || prev?.daemon_pid != status.daemon_pid || prev?.upstream_port != status.upstream_port
-            || prev?.reason != status.reason
+            || prev?.reason != status.reason || prev?.cut_revision != status.cut_revision || prev?.gate_port != status.gate_port
         if modeChanged {
             gateEpoch &+= 1
             lastRefreshAt = nil
@@ -340,7 +341,9 @@ extension ShieldViewModel {
                     if status.isOpen && prev?.isClosedByGate == true {
                         pathDebounceTask?.cancel()
                     }
-                    scheduleGateProbe()
+                    let finishing = recoveryProbeEpoch == gateEpoch &- 1 && pendingRefresh == nil
+                        && status.reopensSameCut(prev, version: AppReleaseConfig.currentVersion)
+                    scheduleGateProbe(finishingCheck: finishing)
                 }
                 return
             }

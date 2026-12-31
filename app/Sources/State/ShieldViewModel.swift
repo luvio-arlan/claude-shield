@@ -141,6 +141,7 @@ final class ShieldViewModel: ObservableObject {
     @Published private(set) var hasLiveRoute = false
     private var lastProbeAttemptAt: Date?
     var gateClosedAt = Date.distantPast // auto-reopen only trusts probes STARTED after the last close
+    var recoveryProbeEpoch: UInt64?
     var gateEpoch: UInt64 = 0
     var verificationTimeout: Task<Void, Never>?
     var gateProbeTask: Task<Void, Never>?
@@ -165,7 +166,7 @@ final class ShieldViewModel: ObservableObject {
     var lastAutoRouterPromptAt: Date = .distantPast
     var lastAutoPurityRecoveryAt: Date = .distantPast
     private var toastDismissTask: Task<Void, Never>?
-    private var pendingRefresh: TelemetryRequest?
+    private(set) var pendingRefresh: TelemetryRequest?
     @Published var liveExit = LiveExitState()
 
     var isUIVisible: Bool { isPopoverVisible || isDashboardVisible }
@@ -575,6 +576,8 @@ final class ShieldViewModel: ObservableObject {
         let epoch = gateEpoch
         let route = routeRevision
         let profile = profileRevision
+        let held = request.resetPool && !request.userInitiated ? gateStatus : nil
+        recoveryProbeEpoch = held?.isClosedByGate == true ? epoch : nil
         lastProbeAttemptAt = startedAt
         isProbeInFlight = true
         if userInitiated { isRefreshing = true }
@@ -588,7 +591,17 @@ final class ShieldViewModel: ObservableObject {
             let result = RustCoreBridge.fetchTelemetry(mode: resolvedMode, resetPool: request.resetPool, skipApi: skipApi)
             await MainActor.run {
                 self.isProbeInFlight = false
-                let valid = epoch == self.gateEpoch && profile == self.profileRevision && route == self.routeRevision
+                self.recoveryProbeEpoch = nil
+                // Only finish a fresh check started after this very cut. This
+                // path requires the daemon to have independently reopened.
+                let recovered = self.gateEpoch == epoch &+ 1 && self.pendingRefresh == nil
+                    && self.gateStatus?.reopensSameCut(held, version: AppReleaseConfig.currentVersion) == true
+                    && !self.spaceTransitionActive && !self.liveExit.adoptPending && !MihomoNodeSwitcher.shared.isSwitching
+                    && (0...5).contains(Date().timeIntervalSince(startedAt))
+                    && result?.isSafe == true && result?.proxy_port == held?.upstream_port
+                    && result?.expected_ip == self.profileStore?.activeProfile?.expected_ip
+                    && result?.proxy_port == self.profileStore?.activeProfile?.proxy_port
+                let valid = (epoch == self.gateEpoch || recovered) && profile == self.profileRevision && route == self.routeRevision
                     && self.isPathSatisfied && !self.isSystemAsleep
                 if let next = self.pendingRefresh {
                     if !next.userInitiated { self.isRefreshing = false }

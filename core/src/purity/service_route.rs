@@ -69,8 +69,23 @@ pub(crate) async fn probe_api_exit(port: u16, expected: &str) -> ChannelProbe {
     if port == 0 || crate::gate_net_watch::snapshot_utun_ipv4().is_empty() {
         return primary.await;
     }
-    let (proxy, system) = tokio::join!(primary, confirm_system_service(port, API_TRACE));
-    api_verdict(proxy, system, expected)
+    paired_api(primary, confirm_system_service(port, API_TRACE), expected).await
+}
+
+// A positive mismatch is conclusive in either direction. A timeout is not:
+// the other path can still supply the specific drift evidence for the audit.
+async fn paired_api(
+    proxy: impl std::future::Future<Output = ChannelProbe>,
+    system: impl std::future::Future<Output = ChannelProbe>,
+    expected: &str,
+) -> ChannelProbe {
+    let checked = |p: ChannelProbe| {
+        if p.reachable && p.ip != expected { Err(p) } else { Ok(p) }
+    };
+    match tokio::try_join!(async { checked(proxy.await) }, async { checked(system.await) }) {
+        Err(drift) => drift,
+        Ok((proxy, system)) => api_verdict(proxy, system, expected),
+    }
 }
 
 // Preserve a confirmed mismatch even when the other path timed out.
@@ -188,6 +203,23 @@ mod tests {
         }
         assert!(!api_verdict(good.clone(), ChannelProbe::unreachable(), BOUND).reachable);
         assert!(api_verdict(good.clone(), good, BOUND).verified_for(BOUND));
+    }
+
+    #[tokio::test]
+    async fn confirmed_api_drift_does_not_wait_for_a_stalled_peer() {
+        use std::future::{pending, ready};
+        let drift = || ChannelProbe { ip: "198.51.100.2".into(), reachable: true, ..ChannelProbe::unreachable() };
+        for proxy_first in [true, false] {
+            let result = tokio::time::timeout(Duration::from_millis(100), async {
+                if proxy_first { paired_api(ready(drift()), pending(), BOUND).await }
+                else { paired_api(pending(), ready(drift()), BOUND).await }
+            }).await.unwrap();
+            assert_eq!(check_api(&result, BOUND).unwrap_err().reason, "api_drift");
+        }
+        let good = ChannelProbe { ip: BOUND.into(), loc: Some("US".into()), ..drift() };
+        let waiting = paired_api(ready(good.clone()), pending(), BOUND);
+        assert!(tokio::time::timeout(Duration::from_millis(10), waiting).await.is_err());
+        assert!(paired_api(ready(good.clone()), ready(good), BOUND).await.verified_for(BOUND));
     }
 
     /// Each accepted connection is a separate, fresh trace through the mock upstream.

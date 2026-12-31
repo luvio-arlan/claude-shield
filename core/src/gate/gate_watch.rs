@@ -125,6 +125,7 @@ mod tests {
             let pushed = serde_json::from_str::<GateControlResponse>(&line).unwrap().status;
             samples.push(started.elapsed());
             assert_eq!(pushed.mode, mode.as_str());
+            assert_eq!(pushed.cut_revision, Some(i / 2 + 1));
         }
         rt.trigger_shutdown();
         srv.await.unwrap();

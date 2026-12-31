@@ -341,6 +341,7 @@ impl GateRuntime {
             telemetry_block_enabled,
             daemon_pid: Some(std::process::id()),
             status_revision: Some(*self.signal_tx.borrow()),
+            cut_revision: Some(*self.cut_tx.borrow()),
             recent_audit,
             upstream_errors: self.upstream_errors.load(Ordering::Relaxed),
             upstream_failing: self.upstream_failing.load(Ordering::Relaxed),

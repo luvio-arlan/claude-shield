@@ -467,6 +467,7 @@ struct ProxyGateStatusModel: Codable, Sendable, Equatable {
     let telemetry_block_enabled: Bool
     let daemon_pid: Int?
     let status_revision: UInt64?
+    let cut_revision: UInt64?
     let recent_audit: [GateAuditEntryModel]
     /// Optional so an older gate daemon (pre push channel) still decodes.
     let upstream_errors: UInt64?

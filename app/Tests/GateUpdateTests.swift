@@ -199,13 +199,26 @@ import Foundation
         precondition(candidate.canAdoptRoute && !candidate.isSafe)
         let splitReport = try purityWith(["api_edge": bound])
         precondition(!splitReport.apiVerified && splitReport.serviceCheck.tone == .danger)
-        func gate(_ pid: Int, _ revision: Int, _ mode: String) throws -> ProxyGateStatusModel {
-            let values: [String: Any] = [
+        func gate(_ pid: Int, _ revision: Int, _ mode: String, cut: Int? = nil) throws -> ProxyGateStatusModel {
+            var values: [String: Any] = [
                 "running": true, "daemon_pid": pid, "status_revision": revision, "mode": mode,
                 "gate_port": 17897, "upstream_port": 7897, "active_tunnels": 0, "total_allowed": 0,
                 "blocked_telemetry": 0, "blocked_fail_closed": 0, "telemetry_block_enabled": true, "recent_audit": []
             ]
+            if let cut {
+                values["cut_revision"] = cut
+                values["core_version"] = "test"
+                if mode == "frozen_sleep" { values["reason"] = "exit_verifying" }
+            }
             return try decoder.decode(ProxyGateStatusModel.self, from: JSONSerialization.data(withJSONObject: values))
+        }
+        let held = try gate(10, 2, "frozen_sleep", cut: 1)
+        let opened = try gate(10, 3, "open", cut: 1)
+        precondition(opened.reopensSameCut(held, version: "test"))
+        precondition(!opened.reopensSameCut(held, version: "old"))
+        for invalid in try [gate(10, 4, "open", cut: 2), gate(11, 3, "open", cut: 1),
+                            gate(10, 3, "open"), gate(10, 1, "open", cut: 1), gate(10, 3, "paused", cut: 1)] {
+            precondition(!invalid.reopensSameCut(held, version: "test"))
         }
         var current = try gate(10, 0, "open")
         for i in 1...500 {

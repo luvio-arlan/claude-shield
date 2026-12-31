@@ -99,12 +99,21 @@ extension LaunchGuardContext {
 }
 
 extension ProxyGateStatusModel {
+    func reopensSameCut(_ held: Self?, version: String) -> Bool {
+        guard let held, held.running, held.mode == "frozen_sleep", held.reason == "exit_verifying",
+              isOpen, daemon_pid != nil, let cut_revision, cut_revision > 0,
+              let revision = status_revision, let prior = held.status_revision, revision > prior else { return false }
+        return held.cut_revision == cut_revision && held.daemon_pid == daemon_pid
+            && gate_port == held.gate_port && upstream_port == held.upstream_port
+            && core_version == version && held.core_version == version
+    }
+
     func signalsRouteChange(after previous: ProxyGateStatusModel?, adopting: Bool = false) -> Bool {
         guard isClosedByGate, let reason,
               ["network_changed", "utun_changed", "tun_lost", "route_changed", "binding_changed", "ip_drift", "api_drift"].contains(reason) else { return false }
         // Adoption verifies this exact binding again. Unrelated route changes still cancel it.
         if adopting && reason == "binding_changed" { return false }
-        return previous?.reason != reason || previous?.mode != mode || previous?.displayObservedIP != displayObservedIP
+        return previous?.cut_revision != cut_revision || previous?.reason != reason || previous?.mode != mode || previous?.displayObservedIP != displayObservedIP
     }
 
     func canFollow(_ previous: ProxyGateStatusModel?) -> Bool {

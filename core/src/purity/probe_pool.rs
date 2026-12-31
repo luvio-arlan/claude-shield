@@ -159,12 +159,11 @@ impl ProbePool {
         }
         // The neutral proxy sample is independent of service eligibility. Start it
         // after the policy check and overlap it with the mandatory route probes.
-        let (mut result, canary) = tokio::join!(
+        with_proxy_canary(
             self.measure_routes(cfg, reset_pool, full_burst, skip_api),
             probe_proxy_canary(cfg.proxy_port),
-        );
-        result.proxy_canary = canary;
-        result
+            &cfg.expected_ip,
+        ).await
     }
 
     async fn measure_routes(&mut self, cfg: &ShieldConfig, reset_pool: bool, full_burst: bool, skip_api: bool) -> NetworkProbeResult {
@@ -438,9 +437,50 @@ impl ProbePool {
     }
 }
 
+// A stalled diagnostic cannot change a failed service verdict. Preserve it
+// when ready, and always wait for split-route diagnostics on success.
+async fn with_proxy_canary(
+    routes: impl std::future::Future<Output = NetworkProbeResult>,
+    canary: impl std::future::Future<Output = Option<ChannelProbe>>,
+    expected: &str,
+) -> NetworkProbeResult {
+    tokio::pin!(canary, routes);
+    tokio::select! {
+        biased;
+        sample = &mut canary => {
+            let mut result = routes.await;
+            result.proxy_canary = sample;
+            result
+        }
+        mut result = &mut routes => {
+            if result.api_edge.as_ref().is_some_and(|api| api.verified_for(expected)) {
+                result.proxy_canary = canary.await;
+            }
+            result
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn stalled_canary_cannot_delay_a_failed_route() {
+        use std::future::{pending, ready};
+        use std::time::Duration;
+        let failed = || NetworkProbeResult {
+            proxy: ChannelProbe::unreachable(), tun: ChannelProbe::unreachable(),
+            claude_edge: ChannelProbe::unreachable(), api_edge: None, system_canary: None,
+            proxy_canary: None, api_latency: ApiLatencyMetrics::empty(),
+        };
+        let probe = with_proxy_canary(ready(failed()), pending(), "192.0.2.1");
+        let result = tokio::time::timeout(Duration::from_millis(100), probe).await.unwrap();
+        assert!(result.api_edge.is_none() && result.proxy_canary.is_none());
+        let sample = ready(Some(ChannelProbe::unreachable()));
+        assert!(with_proxy_canary(ready(failed()), sample, "192.0.2.1").await.proxy_canary.is_some());
+    }
+
     use std::path::PathBuf;
 
     #[tokio::test]
