@@ -80,10 +80,10 @@ async fn paired_api(
     expected: &str,
 ) -> ChannelProbe {
     let checked = |p: ChannelProbe| {
-        if p.reachable && p.ip != expected { Err(p) } else { Ok(p) }
+        if p.reachable && p.ip != expected { Err(Box::new(p)) } else { Ok(p) }
     };
     match tokio::try_join!(async { checked(proxy.await) }, async { checked(system.await) }) {
-        Err(drift) => drift,
+        Err(drift) => *drift,
         Ok((proxy, system)) => api_verdict(proxy, system, expected),
     }
 }
