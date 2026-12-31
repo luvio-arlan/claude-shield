@@ -446,8 +446,8 @@ async fn utun_interface_state_change_trips_immediately_and_revokes_lease() {
 
     tokio::time::sleep(Duration::from_millis(80)).await;
     assert!(rt.audit_ring().flush(&cfg));
-    let records = load_records(&cfg, 0);
-    assert!(records.iter().any(|r| r.kind == "gate_trip" && r.reason.as_deref() == Some("utun_changed")));
+    assert_eq!(rt.status_brief().observed_exit_ip, None, "neutral system IP is not the service exit");
+    assert!(load_records(&cfg, 0).iter().any(|r| r.kind == "gate_trip" && r.reason.as_deref() == Some("utun_changed")));
 
     rt.trigger_shutdown();
     let _ = proxy_stop.send(());

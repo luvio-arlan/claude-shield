@@ -73,7 +73,7 @@ pub struct GateRuntime {
     vpn_route: RwLock<Option<crate::vpn::Route>>,
     verifier: RwLock<Option<Arc<crate::gate_supervisor::GateVerifierConfig>>>,
     peer_lookup_sem: Arc<Semaphore>,
-    pre_connect_lock: tokio::sync::Mutex<()>,
+    pre_connect_lock: tokio::sync::Mutex<Option<(u64, std::time::Instant)>>,
     anomaly: crate::gate_sentinel::UpstreamAnomalyTracker,
     flap_guard: crate::gate_sentinel::FlapGuard,
 }
@@ -132,7 +132,7 @@ impl GateRuntime {
             vpn_route: RwLock::new(None),
             verifier: RwLock::new(None),
             peer_lookup_sem: Arc::new(Semaphore::new(MAX_CONCURRENT_PEER_LOOKUPS)),
-            pre_connect_lock: tokio::sync::Mutex::new(()),
+            pre_connect_lock: tokio::sync::Mutex::new(None),
             anomaly: crate::gate_sentinel::UpstreamAnomalyTracker::new(),
             flap_guard: crate::gate_sentinel::FlapGuard::new(),
         })
@@ -153,7 +153,7 @@ impl GateRuntime {
     pub(crate) fn current_mode_seq(&self) -> u64 { self.mode_seq.load(Ordering::Acquire) }
     pub(crate) fn supervisor_wake(&self) -> Arc<Notify> { Arc::clone(&self.supervisor_wake) }
     pub(crate) fn peer_lookup_sem(&self) -> &Arc<Semaphore> { &self.peer_lookup_sem }
-    pub(crate) fn pre_connect_lock(&self) -> &tokio::sync::Mutex<()> { &self.pre_connect_lock }
+    pub(crate) fn pre_connect_lock(&self) -> &tokio::sync::Mutex<Option<(u64, std::time::Instant)>> { &self.pre_connect_lock }
     pub fn anomaly(&self) -> &crate::gate_sentinel::UpstreamAnomalyTracker { &self.anomaly }
     pub(crate) fn flap_guard(&self) -> &crate::gate_sentinel::FlapGuard { &self.flap_guard }
 
@@ -469,6 +469,9 @@ async fn handle_http_proxy(mut client: TcpStream, rt: Arc<GateRuntime>, first_by
                 rt.record_audit(&host, port, "CONNECT", cur_mode.as_str());
                 let why_raw = rt.current_reason();
                 crate::gate_supervisor::record_leak_blocked_for_peer(&rt, &host, port, "CONNECT", client.peer_addr().ok(), why_raw.clone()).await;
+                if why_raw.as_deref() == Some("backend_restart") {
+                    return write_error_reply(&mut client, b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await;
+                }
                 let why = sanitize_header_value(&why_raw.unwrap_or_else(|| cur_mode.as_str().to_string()));
                 let resp = format!("HTTP/1.1 503 Service Unavailable\r\nX-Claude-Shield: {}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", why);
                 write_error_reply(&mut client, resp.as_bytes()).await;

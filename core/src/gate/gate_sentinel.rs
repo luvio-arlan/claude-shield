@@ -466,7 +466,7 @@ pub(crate) async fn fetch_direct_system_trace(
     Some(stage1)
 }
 
-/// Zero-byte pre-connect singleflight fence for Claude targets after an idle window or single-socket EOF.
+/// Zero-byte pre-connect singleflight fence for Claude targets on every new connection.
 pub async fn fence_claude_pre_connect(
     rt: &std::sync::Arc<crate::proxy_gate::GateRuntime>,
     upstream_port: u16,
@@ -474,52 +474,51 @@ pub async fn fence_claude_pre_connect(
     let Some(v) = rt.verifier() else { return true };
     let mut cut = rt.subscribe_cut();
     let open_seq = rt.current_mode_seq();
-    if !crate::gate_supervisor::check_connect_policy(rt, &v, upstream_port).await { return false; }
-    if !rt.anomaly().needs_pre_connect_fence() {
-        return true;
-    }
-    let _guard = tokio::select! {
+    let arrived = Instant::now();
+    let mut last = tokio::select! {
         biased;
         _ = cut.changed() => return false,
         guard = rt.pre_connect_lock().lock() => guard,
     };
-    if rt.current_mode_seq() != open_seq || !rt.fast_control().0.is_open() {
+    let (mode, port, _) = rt.fast_control();
+    if rt.current_mode_seq() != open_seq || !mode.is_open() || port != upstream_port {
         return false;
     }
-    if !rt.anomaly().needs_pre_connect_fence() {
+    // Only share a probe that STARTED after this request arrived. A silent node
+    // switch need not change the listener, interface, or any existing socket.
+    if last.is_some_and(|(seq, start)| seq == open_seq && start >= arrived)
+        && !rt.anomaly().needs_pre_connect_fence() {
         return true;
     }
-    let v_cfg = std::sync::Arc::clone(&v);
-    let snapshot = tokio::task::spawn_blocking(move || (v_cfg.fresh_config(), !v_cfg.snapshot_utun().is_empty()));
-    let Ok((cfg, has_tun)) = (tokio::select! {
-        biased;
-        _ = cut.changed() => return false,
-        result = snapshot => result,
-    }) else { return false };
-    let backend = port_only_backend(upstream_port, None);
-    if !cfg.is_ip_configured() || cfg.proxy_port != upstream_port {
-        crate::gate_supervisor::trip_from_supervisor_observed(
-            rt, &v, Some(open_seq), "route_changed", upstream_port, backend, None,
-        ).await;
-        return false;
-    }
-    let epoch = crate::exit_lease::current_lease_epoch();
-    let observed_at = crate::exit_lease::current_unix_ms();
-    let mut pool = SentinelProbePool::new(upstream_port);
+    let started = Instant::now();
     let verdict = tokio::select! {
         biased;
         _ = cut.changed() => return false,
-        verdict = pool.verify_live(&v, upstream_port, &cfg.expected_ip, has_tun, None) => verdict,
+        verdict = crate::gate_supervisor::verify_exit_for_restore(&v, upstream_port) => verdict,
     };
     match verdict {
-        SentinelVerdict::Ok { loc, colo, .. } => {
+        Ok(hit) => {
+            if rt.utun_changed_since_open(&hit.verified_utun) {
+                crate::gate_supervisor::trip_from_supervisor_pub(
+                    rt, &v, Some(open_seq), "utun_changed", upstream_port, hit.backend,
+                ).await;
+                return false;
+            }
             if !rt.mark_verified_if_open(open_seq) { return false; }
-            refresh_lease_async(&v, &cfg.expected_ip, upstream_port, epoch, observed_at, loc, colo).await;
+            *last = Some((open_seq, started));
+            refresh_lease_async(&v, &hit.exit_ip, upstream_port, hit.lease_epoch, hit.observed_at, hit.loc, hit.colo).await;
             rt.current_mode_seq() == open_seq && rt.fast_control().0.is_open()
         }
-        SentinelVerdict::Trip { reason, observed_ip } => {
+        Err(fail) => {
+            let reason = match fail.reason {
+                "drift" if fail.observed_exit_ip != fail.expected_ip => "ip_drift",
+                "drift" => "region_banned",
+                "unknown_exit" => "network_unverified",
+                "offline" if upstream_port != 0 && !crate::gate_supervisor::tcp_port_reachable(upstream_port).await => "backend_restart",
+                reason => reason,
+            };
             crate::gate_supervisor::trip_from_supervisor_observed(
-                rt, &v, Some(open_seq), reason, upstream_port, backend, observed_ip,
+                rt, &v, Some(open_seq), reason, upstream_port, fail.backend, fail.observed_exit_ip,
             ).await;
             false
         }
@@ -630,6 +629,7 @@ pub(crate) async fn wait_and_auto_reverify(
     shutdown_rx: &mut tokio::sync::watch::Receiver<bool>,
     attempt: &mut usize,
 ) -> bool {
+    let closed_seq = rt.current_mode_seq();
     let (mode, _, _) = rt.fast_control();
     let reason = rt.current_reason();
     let eligible = matches!(mode, crate::gate_policy::GateMode::TrippedDrift | crate::gate_policy::GateMode::FrozenSleep)
@@ -662,7 +662,7 @@ pub(crate) async fn wait_and_auto_reverify(
     if rt.flap_guard().auto_reopen_cooldown_remaining().is_some() {
         return false;
     }
-    let closed_seq = rt.current_mode_seq();
+    if rt.current_mode_seq() != closed_seq { return false; }
     let (cur_mode, _, _) = rt.fast_control();
     if !matches!(cur_mode, crate::gate_policy::GateMode::TrippedDrift | crate::gate_policy::GateMode::FrozenSleep) {
         *attempt = 0;
@@ -688,7 +688,7 @@ pub(crate) async fn wait_and_auto_reverify(
     }
     match verdict {
         Ok(verified) => {
-            if rt.open_with_route(Some(closed_seq), true, Some(target_port), None, verified.vpn_route.clone()).await.unwrap_or(false) {
+            if rt.open_with_route(Some(closed_seq), true, Some(target_port), None, Some(verified.verified_utun.clone())).await.unwrap_or(false) {
                 let (rt_c, v_c) = (std::sync::Arc::clone(rt), std::sync::Arc::clone(verifier));
                 let _ = tokio::task::spawn_blocking(move || {
                     crate::gate_supervisor::commit_verified_restore(&rt_c, &v_c, verified, Some("auto_reverify"));

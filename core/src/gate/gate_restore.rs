@@ -104,8 +104,7 @@ pub(crate) async fn verify_exit_for_restore_with_client(
     }
     if let Some(ref state) = start.control {
         if let Some(reason) = check_mihomo_violation(state, bound_group, None) {
-            let observed = observe_exit_ip_after_trip(verifier, upstream_port).await;
-            return fail(reason, observed, Some(cfg.expected_ip),
+            return fail(reason, None, Some(cfg.expected_ip),
                 "代理处于直连模式或策略无法确认，保持关闭".into());
         }
     }
@@ -189,7 +188,13 @@ pub(crate) async fn verify_exit_for_restore_with_client(
         CLAUDE_TRACE_URLS,
         deadline,
     );
-    let (probed, tun) = tokio::join!(probe, direct);
+    // Do not let a slow system canary delay a confirmed service mismatch.
+    tokio::pin!(direct);
+    tokio::pin!(probe);
+    let (probed, completed) = tokio::select! {
+        result = &mut probe => (result, None),
+        result = &mut direct => (probe.await, Some(result)),
+    };
     let Some((exit_ip, loc, colo)) = probed else {
         return fail(
             "offline",
@@ -223,6 +228,7 @@ pub(crate) async fn verify_exit_for_restore_with_client(
             format!("出口地区 ({country}) 不受支持，保持关闭"),
         );
     }
+    let tun = match completed { Some(result) => result, None => direct.await };
     if check_tun && tun.is_none() {
         return fail(
             "offline",
@@ -277,7 +283,7 @@ pub(crate) async fn verify_exit_for_restore_with_client(
         );
     }
     Ok(VerifiedExit {
-        vpn_route: (upstream_port == 0).then_some(end.utun),
+        verified_utun: end.utun,
         exit_ip,
         expected_ip: cfg.expected_ip,
         loc,
@@ -288,8 +294,7 @@ pub(crate) async fn verify_exit_for_restore_with_client(
     })
 }
 
-/// Check controller state independently of the IP lease, including the fresh-lease
-/// path. Non-Mihomo proxies still require the normal two-path exit verification.
+/// Check controller state before sending service probes.
 async fn unsafe_route(cfg: ShieldConfig, ctl: Option<Controller>) -> Option<&'static str> {
     tokio::task::spawn_blocking(move || {
         let state = bound_control_state(&cfg, ctl.as_ref(), true);
@@ -304,54 +309,4 @@ async fn unsafe_route(cfg: ShieldConfig, ctl: Option<Controller>) -> Option<&'st
 pub(crate) async fn block_service_probe(cfg: &ShieldConfig) -> bool {
     if !crate::aegis_install::is_real_home(cfg) { return false; }
     unsafe_route(cfg.clone(), None).await.is_some()
-}
-
-pub(crate) async fn check_connect_policy(
-    rt: &Arc<GateRuntime>, verifier: &Arc<GateVerifierConfig>, port: u16,
-) -> bool {
-    const POLICY_CACHE_TTL: Duration = Duration::from_millis(500);
-    type PolicyCacheSlot = std::sync::Mutex<Option<(usize, u64, u16, Instant)>>;
-    static POLICY_OK_CACHE: std::sync::OnceLock<PolicyCacheSlot> = std::sync::OnceLock::new();
-
-    let seq = rt.current_mode_seq();
-    if !rt.fast_control().0.is_open() { return false; }
-    let rt_id = Arc::as_ptr(rt) as usize;
-    let cache = POLICY_OK_CACHE.get_or_init(|| std::sync::Mutex::new(None));
-    if !rt.anomaly().needs_pre_connect_fence() {
-        if let Ok(g) = cache.lock() {
-            if let Some((id, cached_seq, cached_port, at)) = *g {
-                if id == rt_id && cached_seq == seq && cached_port == port && at.elapsed() < POLICY_CACHE_TTL {
-                    return true;
-                }
-            }
-        }
-    }
-    let mut cut = rt.subscribe_cut();
-    let v_cfg = Arc::clone(verifier);
-    let cfg_res = tokio::select! {
-        biased;
-        _ = cut.changed() => return false,
-        res = tokio::task::spawn_blocking(move || v_cfg.fresh_config()) => res,
-    };
-    let Ok(cfg) = cfg_res else { return false };
-    // A queued fresh probe re-reads and validates the binding under the singleflight
-    // lock. Do not start an out-of-band trip/audit while waiting for that lock.
-    if !rt.anomaly().needs_pre_connect_fence() && (!cfg.is_ip_configured() || cfg.proxy_port != port) {
-        trip_from_supervisor_observed(rt, verifier, Some(seq), "route_changed", port, port_only_backend(port, None), None).await;
-        return false;
-    }
-    let reason = tokio::select! {
-        biased;
-        _ = cut.changed() => return false,
-        result = unsafe_route(cfg, verifier.mihomo_override.clone()) => result,
-    };
-    if let Some(reason) = reason {
-        trip_from_supervisor(rt, verifier, Some(seq), reason, port, port_only_backend(port, None), None).await;
-        return false;
-    }
-    let ok = rt.current_mode_seq() == seq && rt.fast_control().0.is_open();
-    if ok {
-        if let Ok(mut g) = cache.lock() { *g = Some((rt_id, seq, port, Instant::now())); }
-    }
-    ok
 }

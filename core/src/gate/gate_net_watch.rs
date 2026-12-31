@@ -404,6 +404,15 @@ mod macos {
         out
     }
 
+    pub(super) fn route_change(message: &[u8]) -> bool {
+        // PF_ROUTE also reports read-only lookups and misses. They can arrive
+        // faster than a TLS verification finishes, even on a stable route.
+        let [lo, hi, version, kind, ..] = message else { return true };
+        usize::from(u16::from_ne_bytes([*lo, *hi])) != message.len()
+            || i32::from(*version) != libc::RTM_VERSION
+            || !matches!(i32::from(*kind), libc::RTM_GET | libc::RTM_GET2 | libc::RTM_MISS)
+    }
+
     fn set_nonblocking(fd: i32) {
         let flags = unsafe { fcntl(fd, F_GETFL) };
         if flags >= 0 {
@@ -566,8 +575,11 @@ mod macos {
                                     }
                                 }
                             } else if ev.filter == EVFILT_READ && route_fd >= 0 && ev.ident == route_fd as usize {
-                                while unsafe { read(route_fd, drain.as_mut_ptr().cast(), drain.len()) } > 0 {}
-                                should_wake = true;
+                                loop {
+                                    let len = unsafe { read(route_fd, drain.as_mut_ptr().cast(), drain.len()) };
+                                    if len <= 0 { break; }
+                                    should_wake |= route_change(&drain[..len as usize]);
+                                }
                             } else if ev.filter == EVFILT_PROC {
                                 watched_pid = 0;
                                 should_wake = true;
@@ -703,6 +715,20 @@ impl KernelEventPump {
 mod tests {
     use super::*;
     use std::net::{TcpListener, TcpStream};
+
+    #[test]
+    fn route_queries_cannot_starve_exit_checks() {
+        let message = |kind: i32| [4, 0, libc::RTM_VERSION as u8, kind as u8];
+        for kind in [libc::RTM_GET, libc::RTM_GET2, libc::RTM_MISS] {
+            assert!(!macos::route_change(&message(kind)));
+        }
+        for kind in [libc::RTM_ADD, libc::RTM_DELETE, libc::RTM_CHANGE, libc::RTM_IFINFO,
+                     libc::RTM_NEWADDR, libc::RTM_DELADDR, 255] {
+            assert!(macos::route_change(&message(kind)));
+        }
+        assert!(macos::route_change(&[1]));
+        assert!(macos::route_change(&[4, 0, 0, 4]));
+    }
 
     #[test]
     fn libproc_resolves_local_listener_and_client_process_on_loopback() {

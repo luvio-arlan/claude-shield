@@ -9,7 +9,7 @@
 use crate::config::ShieldConfig;
 use crate::gate_audit::{ProxyBackendInfo, SourceProcessInfo};
 use crate::gate_net_watch::{
-    find_tcp_listener_process, lookup_tcp_client_process, pid_identity, snapshot_utun_ipv4,
+    find_tcp_listener_process, lookup_tcp_client_process, pid_identity,
     BackendListenerIdentity, KernelEventPump,
 };
 use crate::gate_policy::GateMode;
@@ -57,14 +57,6 @@ impl GateVerifierConfig {
         ShieldConfig::from_home_cached(self.home_dir.clone())
     }
 
-    pub(crate) fn snapshot_utun(&self) -> BTreeMap<String, Vec<Ipv4Addr>> {
-        if let Some(ref f) = self.utun_override {
-            f()
-        } else {
-            snapshot_utun_ipv4()
-        }
-    }
-
     pub(crate) fn snapshot_interfaces(&self) -> (BTreeMap<String, Vec<Ipv4Addr>>, BTreeMap<String, Vec<Ipv4Addr>>) {
         if let Some(ref f) = self.utun_override {
             let u = f();
@@ -77,14 +69,14 @@ impl GateVerifierConfig {
 
 #[derive(Debug, Clone)]
 pub struct VerifiedExit {
-    pub(crate) vpn_route: Option<crate::vpn::Route>,
+    pub(crate) verified_utun: crate::vpn::Route,
     pub exit_ip: String,
     pub expected_ip: String,
     pub loc: Option<String>,
     pub colo: Option<String>,
     pub backend: ProxyBackendInfo,
-    observed_at: u64,
-    lease_epoch: u64,
+    pub(crate) observed_at: u64,
+    pub(crate) lease_epoch: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -226,7 +218,7 @@ fn capture_backend_snapshot(
 #[path = "gate_restore.rs"]
 mod restore;
 pub use restore::{observe_exit_ip_after_trip, verify_exit_for_restore};
-pub(crate) use restore::{block_service_probe, check_connect_policy, verify_exit_for_restore_with_client};
+pub(crate) use restore::{block_service_probe, verify_exit_for_restore_with_client};
 
 pub async fn record_leak_blocked_for_peer(
     rt: &Arc<GateRuntime>,
@@ -263,7 +255,7 @@ pub async fn record_leak_blocked_for_peer(
 
 pub fn spawn_post_trip_audit(
     rt: Arc<GateRuntime>,
-    closed_seq: u64,
+    _closed_seq: u64,
     raw_reason: Option<String>,
     provided_observed_ip: Option<String>,
 ) {
@@ -292,14 +284,14 @@ pub fn spawn_post_trip_audit(
         } else {
             (None, None, provided_observed_ip)
         };
-        if observed.is_some() { rt.set_observed_exit_ip_if_closed(closed_seq, observed.clone()); }
+        // Neutral post-cut samples are audit evidence only, never the live service IP.
         rt.audit_ring()
             .record_trip(raw_reason.as_deref(), observed, expected_ip, backend);
         rt.event_notify().notify_one();
     });
 }
 
-async fn tcp_port_reachable(port: u16) -> bool {
+pub(crate) async fn tcp_port_reachable(port: u16) -> bool {
     if port == 0 { return crate::vpn::interface().is_ok(); }
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     matches!(tokio::time::timeout(BACKEND_TCP_PROBE_TIMEOUT, TcpStream::connect(addr)).await, Ok(Ok(_)))
@@ -319,24 +311,24 @@ async fn trip_from_supervisor(
     rt: &Arc<GateRuntime>, verifier: &Arc<GateVerifierConfig>, expected_seq: Option<u64>,
     reason: &'static str, upstream_port: u16, backend: ProxyBackendInfo, known_observed: Option<String>,
 ) {
-    let Ok(Some(closed_seq)) = rt.cut_checked_with_observed(GateMode::TrippedDrift, Some(reason.to_string()), None, expected_seq, true, known_observed.clone()).await else {
+    let Ok(Some(_)) = rt.cut_checked_with_observed(GateMode::TrippedDrift, Some(reason.to_string()), None, expected_seq, true, known_observed.clone()).await else {
         return;
     };
-    let v_cfg = Arc::clone(verifier);
-    let expected = tokio::task::spawn_blocking(move || {
-        let cfg = v_cfg.fresh_config();
-        cfg.is_ip_configured().then_some(cfg.expected_ip)
-    }).await.ok().flatten();
-    let observed = match known_observed {
-        Some(ip) => Some(ip),
-        None => {
-            let obs = observe_exit_ip_after_trip(verifier, upstream_port).await;
-            rt.set_observed_exit_ip_if_closed(closed_seq, obs.clone());
-            obs
-        }
-    };
-    rt.audit_ring().record_trip(Some(reason), observed, expected, Some(backend));
-    rt.event_notify().notify_one();
+    // Keep autonomous recovery independent of post-cut audit network latency.
+    let (rt, verifier) = (Arc::clone(rt), Arc::clone(verifier));
+    tokio::spawn(async move {
+        let v_cfg = Arc::clone(&verifier);
+        let expected = tokio::task::spawn_blocking(move || {
+            let cfg = v_cfg.fresh_config();
+            cfg.is_ip_configured().then_some(cfg.expected_ip)
+        }).await.ok().flatten();
+        let observed = match known_observed {
+            Some(ip) => Some(ip),
+            None => observe_exit_ip_after_trip(&verifier, upstream_port).await,
+        };
+        rt.audit_ring().record_trip(Some(reason), observed, expected, Some(backend));
+        rt.event_notify().notify_one();
+    });
 }
 
 pub(crate) async fn trip_from_supervisor_pub(
@@ -426,6 +418,10 @@ pub fn spawn_gate_supervisor(
             let sample = sample_supervisor_state(&verifier, upstream_port, active_tunnels).await;
             if rt.current_mode_seq() != open_seq {
                 baseline = None;
+                continue;
+            }
+            if rt.utun_changed_since_open(&sample.utun) {
+                trip_from_supervisor(&rt, &verifier, Some(open_seq), "utun_changed", upstream_port, sample.backend, None).await;
                 continue;
             }
             if sample.expected_ip.is_none() {
@@ -621,7 +617,7 @@ pub async fn apply_ipc_open(
         Some(seq)
     } else { None };
     match verify_before_ipc_open(rt, req.upstream_port, is_auto).await {
-        Ok(Some((seq, target_port, v, verified))) => match rt.open_with_route(owned_seq.or(Some(seq)), refuse_paused, Some(target_port), req.telemetry_block_enabled, verified.vpn_route.clone()).await {
+        Ok(Some((seq, target_port, v, verified))) => match rt.open_with_route(owned_seq.or(Some(seq)), refuse_paused, Some(target_port), req.telemetry_block_enabled, Some(verified.verified_utun.clone())).await {
             Ok(true) => {
                 if !is_auto { rt.flap_guard().clear_cooldown(); }
                 let rt_c = Arc::clone(rt);
@@ -709,8 +705,12 @@ pub async fn verify_before_ipc_open(
             } else if mode != GateMode::Paused {
                 rt.set_observed_exit_ip_if_closed(start_seq, fail.observed_exit_ip.clone());
             }
-            rt.audit_ring().record_trip(Some(fail.reason), fail.observed_exit_ip, fail.expected_ip, Some(fail.backend));
-            rt.event_notify().notify_one();
+            if fail.reason == "direct_mode" {
+                spawn_post_trip_audit(Arc::clone(rt), start_seq, Some(fail.reason.into()), None);
+            } else {
+                rt.audit_ring().record_trip(Some(fail.reason), fail.observed_exit_ip, fail.expected_ip, Some(fail.backend));
+                rt.event_notify().notify_one();
+            }
             Err(fail.message)
         }
     }

@@ -110,6 +110,13 @@ impl GateRuntime {
 }
 
 impl GateRuntime {
+    // A switch can occur between restore verification and the supervisor's
+    // first sample. Retain the verified tunnel set even for a local proxy.
+    pub(crate) fn utun_changed_since_open(&self, current: &crate::vpn::Route) -> bool {
+        self.vpn_route.read().unwrap_or_else(|p| p.into_inner())
+            .as_ref().is_some_and(|verified| verified != current)
+    }
+
     pub(super) async fn connect_selected(&self, upstream: u16, host: &str, port: u16) -> Result<(tokio::net::TcpStream, Vec<u8>), String> {
         if upstream != 0 { return super::dial_upstream_connect(upstream, host, port).await; }
         let route = self.vpn_route.read().ok().and_then(|r| r.clone()).ok_or(crate::vpn::UNAVAILABLE)?;

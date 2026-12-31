@@ -163,13 +163,11 @@ extension ShieldViewModel {
                 guard let self else { return }
                 self.liveExit.manualCheckPending = false
                 self.applyGateReply(status, startedAt: epoch)
-                if self.gateStatus?.isOpen == true {
-                    self.refresh(force: true, mode: .light, resetPool: true, skipApiOverride: true)
-                } else if !self.spaceTransitionActive {
+                if self.gateStatus?.isOpen != true && !self.spaceTransitionActive {
                     if let secs = self.gateStatus?.cooldown_remaining_secs, secs > 0 {
                         self.showToast("线路连续波动，防抖冷却中（剩余 \(secs) 秒）")
                     } else {
-                        self.showToast("当前出口尚未与白名单一致，通道保持关闭")
+                        self.showToast("出口核验未通过，通道保持关闭")
                     }
                 }
             }
@@ -337,6 +335,11 @@ extension ShieldViewModel {
             rescheduleTimer()
             if modeChanged {
                 scheduleGateProbe()
+                // A verified daemon recovery supersedes any pre-cut telemetry.
+                if status.isOpen, prev?.isClosedByGate == true, isPathSatisfied,
+                   !spaceTransitionActive, !MihomoNodeSwitcher.shared.isSwitching {
+                    refresh(force: true, mode: .light, resetPool: true, skipApiOverride: false)
+                }
                 return
             }
         }
