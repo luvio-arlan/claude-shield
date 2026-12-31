@@ -227,7 +227,7 @@ private struct AegisOmniboxField: View {
             selectedSuggestionIdx.value = 0
             if addressFocused {
                 dropdownVisible.value = true
-                cachedSuggestions.value = store.suggestions(for: next, openTabs: model.tabs)
+                cachedSuggestions.value = store.suggestions(for: next, openTabs: model.tabs, includeSaved: !model.isPrivate)
             }
         }
         .onChange(of: addressFocused) { _, focused in
@@ -235,7 +235,7 @@ private struct AegisOmniboxField: View {
             blurHideTask.value?.cancel()
             if focused {
                 if tab.isStartPage || addressState.text.isEmpty {
-                    cachedSuggestions.value = store.suggestions(for: addressState.text, openTabs: model.tabs)
+                    cachedSuggestions.value = store.suggestions(for: addressState.text, openTabs: model.tabs, includeSaved: !model.isPrivate)
                     dropdownVisible.value = true
                 }
             } else {

@@ -161,16 +161,13 @@ struct ShieldDashboardView: View {
         .onChange(of: state.showOnboarding) { _ in syncModalShortcutBlock() }
         .onAppear {
             syncModalShortcutBlock()
-            if state.isFirstRun || state.expectedIP.isEmpty {
-                state.runAutoDetect()
-            }
             if nav.selectedSection == .purity && (vm.purity == nil || vm.purity?.needsRecoveryRefresh(against: vm.snapshot) == true) {
                 vm.refreshPurity(silent: true)
             }
             if nav.selectedSection == .spaces {
                 nodeSwitcher.refreshSelectorGroups()
             }
-            vm.checkForUpdatesIfStale(minInterval: ShieldViewModel.settingsOpenRecheckInterval)
+            vm.checkForUpdatesIfStale()
             if nav.selectedSection == .settings {
                 vm.refreshPatrolPermissionStatus()
             }
@@ -197,7 +194,7 @@ struct ShieldDashboardView: View {
                 ShieldSoundEngine.shared.stopCardSound()
             }
             if newSection == .settings {
-                vm.checkForUpdatesIfStale(minInterval: ShieldViewModel.settingsOpenRecheckInterval)
+                vm.checkForUpdatesIfStale()
                 vm.refreshPatrolPermissionStatus()
             }
         }
@@ -279,23 +276,26 @@ struct ShieldDashboardView: View {
                         )
                     }
 
+                    let paused = vm.gateStatus?.mode == "paused" && !vm.snapshot.desktopRunning
+                    let waiting = vm.isCheckingLaunch || (paused && vm.liveExit.manualCheckPending)
+                    let canTap = !waiting && (!paused || vm.canManualVerifyGate)
                     Button {
                         ShieldHapticSound.play?(.primaryTap)
-                        onLaunchClaude()
+                        if paused { vm.verifyAndReopenGateNow() } else { onLaunchClaude() }
                     } label: {
                         HStack(spacing: 6.5) {
-                            if vm.isCheckingLaunch {
+                            if waiting {
                                 ProgressView()
                                     .controlSize(.mini)
                                     .scaleEffect(0.78)
                             } else {
-                                Image(systemName: vm.snapshot.desktopRunning ? "macwindow.on.rectangle" : "play.fill")
+                                Image(systemName: paused ? "pause.circle" : (vm.snapshot.desktopRunning ? "macwindow.on.rectangle" : "play.fill"))
                                     .font(.system(size: 11, weight: .semibold))
                                     .foregroundColor(accentColor)
                             }
                             Text(
-                                vm.isCheckingLaunch
-                                    ? "正在检测出口…"
+                                waiting ? "正在检测出口…"
+                                    : paused ? (vm.canManualVerifyGate ? "核验并恢复" : "连接已暂停")
                                     : (vm.snapshot.desktopRunning ? "切回 Claude" : "启动 Claude")
                             )
                             .font(.system(size: 13, weight: .semibold))
@@ -306,7 +306,7 @@ struct ShieldDashboardView: View {
                         .frame(height: 36)
                         .shieldLiquidGlass(
                             hovered: launchHover.value,
-                            enabled: !vm.isCheckingLaunch,
+                            enabled: canTap,
                             radius: 11,
                             palette: palette
                         )
@@ -314,7 +314,7 @@ struct ShieldDashboardView: View {
                     }
                     .buttonStyle(ShieldLiquidPressStyle())
                     .onHover { h in withAnimation(ShieldGlass.hoverSpring) { launchHover.value = h } }
-                    .disabled(vm.isCheckingLaunch)
+                    .disabled(!canTap)
                 }
                 .padding(.horizontal, 12)
                 .padding(.bottom, isFloatingGlass ? 14 : 18)
@@ -545,7 +545,7 @@ struct ShieldDashboardView: View {
                 if nav.selectedSection == .settings && !state.isFirstRun {
                     updateCheckPill
                     if vm.showsSafe && vm.availableUpdate == nil && !vm.updatePhase.isBusy {
-                        Text(vm.formattedLastUpdateCheck.map { "每 6 小时自动检查 · 上次\($0)" } ?? "每 6 小时自动检查")
+                        Text(vm.updateCadenceLabel)
                             .font(ShieldType.caption2Medium)
                             .foregroundColor(subtleLabelColor.opacity(0.85))
                             .lineLimit(1)

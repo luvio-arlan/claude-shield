@@ -24,12 +24,11 @@ WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/claude-shield-release.XXXXXX")"
 trap 'rm -rf "${WORK_DIR}"' EXIT
 APP_DIR="${WORK_DIR}/${APP_NAME}"
 DMG_STAGING="${WORK_DIR}/dmg-staging"
-DMG_OUT="${DIST_DIR}/Claude-Shield-v${VERSION}-macOS-${ARCH}.dmg"
-ZIP_OUT="${DIST_DIR}/Claude-Shield-v${VERSION}-macOS-${ARCH}.zip"
+PACKAGE_DIR="${WORK_DIR}/packages"
+DMG_OUT="${PACKAGE_DIR}/Claude-Shield-v${VERSION}-macOS-${ARCH}.dmg"
+ZIP_OUT="${PACKAGE_DIR}/Claude-Shield-v${VERSION}-macOS-${ARCH}.zip"
 
-mkdir -p "${DIST_DIR}" "${DMG_STAGING}"
-rm -rf "${DIST_DIR}/${APP_NAME}"
-rm -f "${DIST_DIR}"/Claude-Shield-v*-macOS-*.dmg "${DIST_DIR}"/Claude-Shield-v*-macOS-*.zip "${DIST_DIR}/SHA256SUMS.txt"
+mkdir -p "${PACKAGE_DIR}" "${DMG_STAGING}"
 
 # Optional Developer ID + notarization (secrets live ONLY in the keychain / environment):
 #   SHIELD_SIGN_IDENTITY="Developer ID Application: Name (TEAMID)"
@@ -47,7 +46,7 @@ if [[ -n "${SHIELD_SIGN_IDENTITY:-}" && -z "${TEAM_ID}" ]]; then
 fi
 
 echo "🦀 [1/4] Building native Rust core engine v${VERSION} (release, LTO + strip)..."
-(cd "${REPO_ROOT}/core" && SHIELD_EXPECTED_TEAM_ID="${TEAM_ID}" MACOSX_DEPLOYMENT_TARGET="${SHIELD_MIN_MACOS}" cargo build --release --quiet)
+(cd "${REPO_ROOT}/core" && SHIELD_EXPECTED_TEAM_ID="${TEAM_ID}" MACOSX_DEPLOYMENT_TARGET="${SHIELD_MIN_MACOS}" cargo build --locked --release --quiet)
 verify_core_min_macos strict
 
 echo "🦅 [2/4] Assembling Claude Shield.app (SwiftUI + static Rust FFI) + embedded Aegis.app (WebKit), signed (${SHIELD_SIGN_IDENTITY:-ad-hoc})..."
@@ -83,7 +82,7 @@ ln -s /Applications "${DMG_STAGING}/Applications"
 hdiutil create \
   -volname "Claude Shield v${VERSION}" \
   -srcfolder "${DMG_STAGING}" \
-  -ov -format ULFO \
+  -ov -format ULMO \
   "${DMG_OUT}" >/dev/null
 
 if [[ -n "${SHIELD_SIGN_IDENTITY:-}" ]]; then
@@ -94,9 +93,18 @@ if [[ -n "${NOTARY_PROFILE}" ]]; then
   spctl -a -vv --type open --context context:primary-signature "${DMG_OUT}"
 fi
 
-(cd "${WORK_DIR}" && ditto -c -k --norsrc --keepParent "${APP_NAME}" "${ZIP_OUT}")
+(cd "${WORK_DIR}" && ditto -c -k --norsrc --zlibCompressionLevel 9 --keepParent "${APP_NAME}" "${ZIP_OUT}")
 python3 "${REPO_ROOT}/scripts/check-perf-budget.py" --assets --artifact "${DMG_OUT}" macos_dmg_max_mib --artifact "${ZIP_OUT}" macos_zip_max_mib
-(cd "${DIST_DIR}" && shasum -a 256 "$(basename "${DMG_OUT}")" "$(basename "${ZIP_OUT}")" > SHA256SUMS.txt)
+(cd "${PACKAGE_DIR}" && shasum -a 256 "$(basename "${DMG_OUT}")" "$(basename "${ZIP_OUT}")" > SHA256SUMS.txt)
 
+# Keep the previous build available until both replacement packages pass.
+"${SCRIPT_DIR}/verify-release.sh" "${PACKAGE_DIR}"
+mkdir -p "${DIST_DIR}"
+[[ ! -L "${DIST_DIR}" ]] || { echo "Refusing linked dist directory" >&2; exit 1; }
+mv -f "${DMG_OUT}" "${ZIP_OUT}" "${PACKAGE_DIR}/SHA256SUMS.txt" "${DIST_DIR}/"
+for old in "${DIST_DIR}"/Claude-Shield-v*-macOS-*.{dmg,zip}; do
+  [[ "$old" == "${DIST_DIR}/$(basename "$DMG_OUT")" || "$old" == "${DIST_DIR}/$(basename "$ZIP_OUT")" ]] && continue
+  [[ ! -f "$old" ]] || rm -f "$old"
+done
 echo "✅ Release artifacts ready in ${DIST_DIR}:"
-ls -lh "${DMG_OUT}" "${ZIP_OUT}" "${DIST_DIR}/SHA256SUMS.txt"
+ls -lh "${DIST_DIR}/$(basename "$DMG_OUT")" "${DIST_DIR}/$(basename "$ZIP_OUT")" "${DIST_DIR}/SHA256SUMS.txt"

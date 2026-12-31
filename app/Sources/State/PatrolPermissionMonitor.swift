@@ -87,13 +87,6 @@ struct PatrolPermissionStatus: Equatable, Sendable {
     }
 }
 
-struct PendingPatrolNotification: Codable, Sendable {
-    let unix_ts: Int64
-    let title: String
-    let body: String
-    let sound: String?
-}
-
 final class ShieldNotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
     static let shared = ShieldNotificationDelegate()
 
@@ -119,32 +112,14 @@ enum PatrolPermissionMonitor {
             .appendingPathComponent(".config/claude-guard/native_notify_ready")
     }
 
-    static var pendingPatrolNotifyURL: URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".config/claude-guard/pending_patrol_notify.json")
-    }
-
     static func installNotificationDelegateIfSupported() {
         guard hasAppBundle else { return }
         UNUserNotificationCenter.current().delegate = ShieldNotificationDelegate.shared
     }
 
     nonisolated static func deliverPendingPatrolNotificationIfAny(now: Date = Date()) -> Bool {
-        let url = pendingPatrolNotifyURL
-        guard FileManager.default.fileExists(atPath: url.path) else { return false }
-        let claimed = url.deletingLastPathComponent().appendingPathComponent(".pending_patrol_notify.\(UUID().uuidString).tmp")
-        do {
-            try FileManager.default.moveItem(at: url, to: claimed)
-        } catch {
-            return false
-        }
-        defer { try? FileManager.default.removeItem(at: claimed) }
-        guard let data = try? Data(contentsOf: claimed),
-              let item = try? JSONDecoder().decode(PendingPatrolNotification.self, from: data) else {
-            return false
-        }
-        let age = abs(now.timeIntervalSince1970 - Double(item.unix_ts))
-        guard age <= 900 else { return false }
+        let directory = nativeNotifyMarkerURL.deletingLastPathComponent()
+        guard let item = PatrolNotice.claim(in: directory, now: now) else { return false }
         postNotification(title: item.title, body: item.body, sound: item.sound)
         return true
     }

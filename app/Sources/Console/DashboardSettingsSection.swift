@@ -4,10 +4,6 @@ import SwiftUI
 // Identities & exits live solely in 「身份空间」; every switch here takes effect immediately.
 
 extension ShieldDashboardView {
-    private var builtinSummary: String {
-        "断线保护 · 登录接管 · 终端门禁 · 系统沙盒 · 隐私静音"
-    }
-
     func settingsSectionContent(
         onUninstall: @escaping () -> Void
     ) -> some View {
@@ -190,7 +186,7 @@ extension ShieldDashboardView {
         } else if case .failed(let msg) = vm.updatePhase {
             ShieldAnnouncementBanner(
                 icon: "exclamationmark.triangle.fill",
-                title: "检查更新失败",
+                title: vm.retryableUpdate == nil ? "检查更新失败" : "更新未完成",
                 detail: msg,
                 tone: .warn,
                 actionTitle: "重试",
@@ -201,6 +197,12 @@ extension ShieldDashboardView {
                 },
                 onDismiss: { vm.dismissUpdateError() }
             )
+            if let latest = URL(string: "https://github.com/\(AppReleaseConfig.githubRepo)/releases/latest") {
+                ShieldSecondaryButton(title: "用默认浏览器打开正式版页面", icon: "arrow.up.right.square", palette: palette) {
+                    vm.openReleasePage(latest)
+                }
+                .help("浏览器使用自己的网络设置。下载后请先核验安装包。")
+            }
         }
     }
 
@@ -208,7 +210,7 @@ extension ShieldDashboardView {
         switch vm.updatePhase {
         case .checking: return "检查中"
         case .upToDate: return "已是最新"
-        case .available(let info): return "升级 \(info.tagName)"
+        case .available(let info): return info.zipDownloadURL == nil ? "下载 \(info.tagName)" : "升级 \(info.tagName)"
         case .downloading: return "下载中"
         case .installing: return "安装中"
         case .idle, .failed: return "检查更新"
@@ -266,6 +268,8 @@ extension ShieldDashboardView {
             Spacer(minLength: 14)
 
             ShieldSwitch(isOn: isOn, palette: palette, action: onToggle)
+                .accessibilityLabel(title)
+                .accessibilityValue(isOn ? "已开启" : "已关闭")
         }
         .padding(.horizontal, 22)
         .padding(.vertical, 15)
@@ -460,6 +464,17 @@ extension ShieldDashboardView {
                 Rectangle().fill(dividerColor).frame(height: 1).padding(.leading, 70)
 
                 policyRow(
+                    icon: "arrow.down.circle",
+                    title: "自动检查更新",
+                    subtitle: vm.automaticUpdateChecks ? "防护线路就绪后通过闸门检查 GitHub，约每 6 小时一次" : "仅在点击「检查更新」时连接 GitHub",
+                    isOn: vm.automaticUpdateChecks
+                ) {
+                    vm.automaticUpdateChecks.toggle()
+                }
+
+                Rectangle().fill(dividerColor).frame(height: 1).padding(.leading, 70)
+
+                policyRow(
                     icon: "clock.arrow.circlepath",
                     title: "每周一防护周报",
                     subtitle: "周一首次唤醒时汇总上周拦截次数",
@@ -481,19 +496,19 @@ extension ShieldDashboardView {
 
                 Rectangle().fill(dividerColor).frame(height: 1)
 
-                let builtinReady = (vm.gateStatus?.running ?? vm.snapshot.defenses.isGateRunning)
-                    && vm.snapshot.defenses.oauth_locked
-                    && vm.snapshot.defenses.cli_ready
+                let defaults = ProtectionReadiness.builtins(vm.snapshot.defenses, exitReady: vm.exitReady, login: vm.loginTakeover)
                 HStack(spacing: 10) {
-                    Circle().fill(builtinReady ? safeGreen : warnAmber).frame(width: 7, height: 7)
-                    Text(builtinReady ? "默认防线已生效" : "部分默认防线待就绪")
+                    Circle().fill(defaults.ready ? safeGreen : warnAmber).frame(width: 7, height: 7)
+                    Text(defaults.ready ? "默认防护已就绪" : "仍需核对")
                         .font(ShieldType.captionSemibold)
                         .foregroundColor(inkPrimary)
+                        .fixedSize()
                     Spacer(minLength: 12)
-                    Text(builtinSummary)
+                    Text(defaults.labels)
                         .font(ShieldType.captionRegular)
-                        .foregroundColor(subtleLabelColor)
-                        .lineLimit(1)
+                        .foregroundColor(defaults.ready ? subtleLabelColor : labelColor)
+                        .multilineTextAlignment(.trailing)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(.horizontal, 22)
                 .padding(.vertical, 13)

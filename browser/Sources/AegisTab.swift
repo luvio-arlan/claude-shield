@@ -286,7 +286,7 @@ final class AegisTab: NSObject, ObservableObject, Identifiable {
         guard let view = webView, !isLoading, !sawTrustedClaudeInNavChain,
               view.cameraCaptureState == .none, view.microphoneCaptureState == .none,
               now.timeIntervalSince(lastActiveAt) >= idleThreshold,
-              let savedURL = sessionURL, !Self.isPrivateOrLoopbackHost(savedURL.host ?? "") else { return false }
+              let savedURL = sessionURL, Self.canAutoSave(savedURL) else { return false }
         let userInitiated = pendingIsUserInitiated
         tearDown()
         url = savedURL
@@ -445,6 +445,17 @@ final class AegisTab: NSObject, ObservableObject, Identifiable {
         while path.hasSuffix("/") { path.removeLast() }
         let query = url.query.map { "?\($0)" } ?? ""
         return "\(scheme)://\(host):\(port)\(path)\(query)"
+    }
+
+    /// Automatic records must not preserve or replay transient credentials.
+    /// Explicit bookmarks and user-selected shortcuts are separate user actions.
+    nonisolated static func canAutoSave(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
+              let host = url.host, !host.isEmpty, !isPrivateOrLoopbackHost(host) else { return false }
+        let path = url.path.lowercased()
+        return !["oauth", "authorize", "callback", "login", "token", "signin", "sign-in",
+                 "reset-password", "magic-link", "password-reset", "verify-email", "sso/", "auth/"].contains(where: path.contains)
     }
 
     nonisolated static func isPrivateOrLoopbackHost(_ host: String) -> Bool {

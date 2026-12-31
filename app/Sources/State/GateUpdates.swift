@@ -1,5 +1,17 @@
 import Foundation
 
+extension ProxyGateStatusModel {
+    /// A switch, probe or cleanup owns its pause. Only the exact manual pause
+    /// that was displayed can be submitted for a user-initiated recovery.
+    func recoveryRequest(version: String) -> (action: String, reason: String?)? {
+        guard running, core_version == version else { return nil }
+        if mode == "frozen_sleep" || mode == "tripped_drift" { return ("verify_now", nil) }
+        guard mode == "paused", reason == "manual_pause", let daemon_pid, daemon_pid > 1,
+              let cut_revision else { return nil }
+        return ("resume_manual", "\(daemon_pid):\(cut_revision)")
+    }
+}
+
 enum TelemetryProbeMode: String, Sendable {
     case light
     case full
@@ -301,5 +313,21 @@ struct MenuLatency {
         let expiry = now.advanced(by: .seconds(remaining))
         deadline = skipped ? min(deadline ?? expiry, expiry) : expiry
         return false
+    }
+}
+
+extension DetectResultModel {
+    /// An older core can return a system-only address in exit_ip. Never offer
+    /// that value to the wizard. Existing bindings also require API evidence.
+    var canSuggestExit: Bool {
+        guard proxy_reachable, tun_matches, !exit_ip.isEmpty, exit_ip == tun_ip else { return false }
+        return api_edge?.verified(for: exit_ip) ?? !already_configured
+    }
+
+    var exitCheckLabel: String {
+        if canSuggestExit { return api_edge == nil ? "网页与系统出口一致" : "三条通道出口一致" }
+        if !proxy_reachable { return "线路未连通" }
+        if !tun_matches || tun_ip != exit_ip { return "系统出口待核验" }
+        return "API 出口待核验"
     }
 }

@@ -753,7 +753,7 @@ pub fn parse_usage_line(line: &[u8]) -> Option<(String, i64, u64, u64)> {
     let tokens = usage.get("output_tokens").and_then(|x| x.as_u64())?;
     let cache_read = usage.get("cache_read_input_tokens").and_then(|x| x.as_u64()).unwrap_or(0);
     let cache_create = usage.get("cache_creation_input_tokens").and_then(|x| x.as_u64()).unwrap_or(0);
-    let ts = chrono::DateTime::parse_from_rfc3339(v.get("timestamp")?.as_str()?).ok()?.timestamp();
+    let ts = v.get("timestamp")?.as_str()?.parse::<jiff::Timestamp>().ok()?.as_second();
     Some((id, ts, tokens, cache_read.saturating_add(cache_create)))
 }
 

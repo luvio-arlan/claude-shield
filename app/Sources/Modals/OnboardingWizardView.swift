@@ -22,7 +22,7 @@ struct OnboardingWizardView: View {
 
     private var isDark: Bool { colorScheme == .dark }
     private var palette: ShieldPalette { glass.palette(isDark: isDark, reduceTransparency: reduceTransparency) }
-    private let stepLabels = ["欢迎", "空间净尘", "出口与身份", "防护策略", "准备就绪"]
+    private let stepLabels = ["欢迎", "本机检查", "网络出口", "防护策略", "核验结果"]
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -44,7 +44,7 @@ struct OnboardingWizardView: View {
                     if canReturnToConsole.value {
                         ShieldGhostButton(
                             title: "返回控制台",
-                            isEnabled: !state.isApplying && !purify.isExecuting,
+                            isEnabled: !state.isApplying && !state.isDetecting && !purify.isExecuting,
                             palette: palette,
                             action: onFinishToConsole
                         )
@@ -56,23 +56,24 @@ struct OnboardingWizardView: View {
                     steps: stepLabels,
                     currentIndex: state.onboardingStep,
                     palette: palette,
-                    onSelectStep: (state.isApplying || purify.isExecuting) ? nil : { idx in
+                    onSelectStep: (state.isApplying || state.isDetecting || purify.isExecuting) ? nil : { idx in
                         if idx < state.onboardingStep { state.onboardingStep = idx }
                     }
                 )
 
-                ScrollView(.vertical, showsIndicators: false) {
+                ScrollView(.vertical, showsIndicators: true) {
                     VStack(alignment: .leading, spacing: 20) {
                         switch state.onboardingStep {
                         case 0: welcomeStep
                         case 1: purifyStep
                         case 2: networkStep
-                        case 3: protectionStep
+                        case 3: protectionStep.disabled(state.isApplying)
                         default: readyStep
                         }
                     }
                     .padding(.vertical, 6)
                 }
+                .id(state.onboardingStep)
             }
             .frame(maxWidth: 720, maxHeight: .infinity)
             .padding(.horizontal, 40)
@@ -80,6 +81,7 @@ struct OnboardingWizardView: View {
 
             if confirmingPurify.value {
                 PurifyConfirmDialog(
+                    spaceName: purify.scanReport?.profile_name,
                     palette: palette,
                     onCancel: { confirmingPurify.value = false },
                     onConfirm: {
@@ -134,14 +136,14 @@ struct OnboardingWizardView: View {
                         .tracking(-0.3)
                         .foregroundColor(palette.inkPrimary)
 
-                    Text("不到一分钟即可完成配置，为 Claude 桌面版、终端与网页建立固定身份和全面防泄露保护")
+                    Text("为桌面版、终端和 Aegis 设置固定出口，线路变化时暂停受保护的连接")
                         .font(ShieldType.bodyRegular)
                         .foregroundColor(palette.labelColor)
                         .multilineTextAlignment(.center)
                 }
 
                 HStack(spacing: 0) {
-                    welcomePillar(icon: "bolt.shield.fill", title: "断线自动保护", subtitle: "唤醒或切节点瞬间阻断直连")
+                    welcomePillar(icon: "bolt.shield.fill", title: "断线自动保护", subtitle: "唤醒或换线后重新核验出口")
                     Rectangle().fill(palette.dividerColor).frame(width: 1, height: 48)
                     welcomePillar(icon: "globe", title: "Aegis 专属浏览器", subtitle: "独立容器固定时区与语言")
                     Rectangle().fill(palette.dividerColor).frame(width: 1, height: 48)
@@ -159,7 +161,7 @@ struct OnboardingWizardView: View {
                             palette: palette
                         )
                     } else {
-                        ShieldStatusLine(tone: .good, text: "所有本地配置均透明可查，卸载时一键无损还原", palette: palette)
+                        ShieldStatusLine(tone: .good, text: "本机清理可跳过，网络检测由你发起", palette: palette)
                     }
                     Spacer()
                     ShieldPrimaryButton(title: "开始配置", icon: "arrow.right", palette: palette) {
@@ -208,7 +210,7 @@ struct OnboardingWizardView: View {
 
                     HStack {
                         if purify.isExecuting {
-                            Text("正在安全净化本机空间，请稍候…")
+                            Text("正在清理选定的本机数据…")
                                 .font(ShieldType.captionMedium)
                                 .foregroundColor(palette.subtleLabelColor)
                             Spacer()
@@ -218,16 +220,15 @@ struct OnboardingWizardView: View {
                                 purify.runScan(profileID: nil)
                             }
                             Spacer()
-                            ShieldPrimaryButton(title: "继续绑定全新出口 IP", icon: "arrow.right", palette: palette) {
+                            ShieldPrimaryButton(title: "继续配置网络", icon: "arrow.right", palette: palette) {
                                 state.onboardingStep = 2
-                                state.runAutoDetect()
                             }
                         }
                     }
                 } else if purify.isScanning && purify.scanReport == nil {
                     HStack(spacing: 12) {
                         ProgressView().controlSize(.small)
-                        Text("正在静默体检本机历史 Claude 痕迹…")
+                        Text("正在检查本机的 Claude 会话和缓存…")
                             .font(ShieldType.body2Medium)
                             .foregroundColor(palette.labelColor)
                     }
@@ -240,7 +241,7 @@ struct OnboardingWizardView: View {
                             Text("本机空间澄明无尘")
                                 .font(ShieldType.title2)
                                 .foregroundColor(palette.inkPrimary)
-                            Text("未检测到旧 Claude 登录态、缓存或钥匙串残留，可以直接为你绑定稳定出口并开启防线")
+                            Text("本次检查未发现需处理的本地会话或缓存，可以继续配置网络")
                                 .font(ShieldType.body2Regular)
                                 .foregroundColor(palette.labelColor)
                                 .multilineTextAlignment(.center)
@@ -259,9 +260,8 @@ struct OnboardingWizardView: View {
                         ShieldSecondaryButton(title: "重新体检", icon: "arrow.clockwise", palette: palette) {
                             purify.runScan(profileID: nil)
                         }
-                        ShieldPrimaryButton(title: "下一步：绑定出口与身份", icon: "arrow.right", palette: palette) {
+                        ShieldPrimaryButton(title: "配置网络", icon: "arrow.right", palette: palette) {
                             state.onboardingStep = 2
-                            state.runAutoDetect()
                         }
                     }
                 } else if let scan = purify.scanReport {
@@ -269,12 +269,12 @@ struct OnboardingWizardView: View {
                         PurifyClarityGauge(score: scan.risk_score, grade: scan.risk_grade, palette: palette)
                         VStack(alignment: .leading, spacing: 5) {
                             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                Text("先帮这台 Mac 拂去旧号痕迹")
+                                Text("发现本地会话或缓存")
                                     .font(ShieldType.title2)
                                     .foregroundColor(palette.inkPrimary)
                                 ShieldTitleBadge(text: "按需可选", tone: .neutral, dot: false, palette: palette)
                             }
-                            Text("如果你之前的账号曾被封禁或准备启用新账号，建议先净化本机空间再配置出口；若当前账号正常，可直接跳过。")
+                            Text("日常使用请保留现有数据。仅在需要重置本机环境时清理，清理后需重新登录。")
                                 .font(ShieldType.body2Regular)
                                 .foregroundColor(palette.labelColor)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -300,12 +300,11 @@ struct OnboardingWizardView: View {
                     HStack(spacing: 10) {
                         ShieldGhostButton(title: "上一步", palette: palette) { state.onboardingStep = 0 }
                         Spacer()
-                        ShieldSecondaryButton(title: "当前账号正常，跳过清理", palette: palette) {
-                            state.onboardingStep = 2
-                            state.runAutoDetect()
-                        }
-                        ShieldPrimaryButton(title: "先净化本机空间", icon: "sparkles", palette: palette) {
+                        ShieldSecondaryButton(title: "清理本机数据…", tone: .danger, isEnabled: purify.canReset, palette: palette) {
                             confirmingPurify.value = true
+                        }
+                        ShieldPrimaryButton(title: "保留数据并继续", icon: "arrow.right", palette: palette) {
+                            state.onboardingStep = 2
                         }
                     }
                 } else {
@@ -325,7 +324,6 @@ struct OnboardingWizardView: View {
                             }
                             ShieldPrimaryButton(title: "跳过，直接配置网络", icon: "arrow.right", palette: palette) {
                                 state.onboardingStep = 2
-                                state.runAutoDetect()
                             }
                         }
                     }
@@ -344,7 +342,7 @@ struct OnboardingWizardView: View {
                         Image(systemName: "checkmark.seal.fill")
                             .font(.system(size: 14, weight: .semibold))
                             .foregroundColor(palette.safeGreen)
-                        Text("本机空间已净零（新容器 \(purify.executionReport?.shortNewStoreID ?? "")）— 请确认代理已切换到未关联旧号的全新干净节点")
+                        Text(purify.executionReport?.verified_clean == true ? "已复查本机清理结果，请核对出口和时区。" : "部分本机数据尚未确认清理，可返回上一步查看。")
                             .font(ShieldType.captionMedium)
                             .foregroundColor(palette.inkPrimary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -357,16 +355,16 @@ struct OnboardingWizardView: View {
                 }
                 HStack(alignment: .center) {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("绑定出口节点与固定身份")
+                        Text("设置网络出口")
                             .font(ShieldType.title2)
                             .foregroundColor(palette.inkPrimary)
-                        Text("自动识别当前稳定出口 IP 及对应地区时区")
+                        Text("可手动填写，系统 VPN 需先检测出口")
                             .font(ShieldType.body2Regular)
                             .foregroundColor(palette.labelColor)
                     }
                     Spacer()
                     ShieldSecondaryButton(
-                        title: state.isDetecting ? "检测中…" : "重新检测",
+                        title: state.isDetecting ? "检测中…" : (state.detectedInfo == nil ? "检测出口" : "重新检测"),
                         icon: "wand.and.stars",
                         isLoading: state.isDetecting,
                         palette: palette
@@ -375,19 +373,25 @@ struct OnboardingWizardView: View {
                     }
                 }
 
-                if let info = state.detectedInfo, !info.exit_ip.isEmpty {
+                Text("检测会访问服务和 Cloudflare 比对出口。一致后，通过所选线路向第三方查询该公网 IP 的时区。")
+                    .font(ShieldType.captionRegular)
+                    .foregroundColor(palette.labelColor)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if let info = state.detectedInfo, !info.exit_ip.isEmpty,
+                   String(info.proxy_port) == state.proxyPortText, info.exit_ip == state.expectedIP {
                     HStack(spacing: 10) {
                         Circle()
-                            .fill(info.tun_matches ? palette.safeGreen : palette.warnAmber)
+                            .fill(info.canSuggestExit ? palette.safeGreen : palette.warnAmber)
                             .frame(width: 8, height: 8)
                         Text("\(info.country_code.isEmpty ? "未知地区" : info.country_code) · \(info.city.isEmpty ? "已识别" : info.city)\(info.isp.isEmpty ? "" : " · \(info.isp)")")
                             .font(ShieldType.body2Medium)
                             .foregroundColor(palette.inkPrimary)
                             .lineLimit(1)
                         Spacer()
-                        Text(info.tun_matches ? "代理与全局出口一致" : (info.proxy_reachable ? "请检查 TUN 全局模式" : "仅检测到系统出口"))
+                        Text(info.exitCheckLabel)
                             .font(ShieldType.captionSemibold)
-                            .foregroundColor(info.tun_matches ? palette.safeGreen : palette.warnAmber)
+                            .foregroundColor(info.canSuggestExit ? palette.safeGreen : palette.warnAmber)
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
@@ -419,7 +423,8 @@ struct OnboardingWizardView: View {
                     ) { vpn in
                         guard vpn != (state.proxyPortText == "0") else { return }
                         state.proxyPortText = vpn ? "0" : "7897"
-                        state.runAutoDetect()
+                        state.detectedInfo = nil
+                        state.errorMessage = nil
                     }
                 }
 
@@ -447,7 +452,7 @@ struct OnboardingWizardView: View {
                             .font(ShieldType.captionSemibold)
                             .foregroundColor(palette.labelColor)
                         Spacer()
-                        Text("浏览器与桌面版自动锁定英文环境")
+                        Text(state.detectedInfo?.detected_tz.isEmpty == true ? "未检测到时区，请手动确认" : "选择与实际出口相符的时区")
                             .font(ShieldType.captionMedium)
                             .foregroundColor(palette.subtleLabelColor)
                     }
@@ -468,11 +473,11 @@ struct OnboardingWizardView: View {
                 Rectangle().fill(palette.dividerColor).frame(height: 1)
 
                 HStack {
-                    ShieldSecondaryButton(title: "上一步", palette: palette) {
+                    ShieldSecondaryButton(title: "上一步", isEnabled: !state.isDetecting, palette: palette) {
                         state.onboardingStep = 1
                     }
                     Spacer()
-                    ShieldPrimaryButton(title: "下一步", icon: "arrow.right", palette: palette) {
+                    ShieldPrimaryButton(title: "下一步", icon: "arrow.right", isEnabled: !state.isDetecting, palette: palette) {
                         if state.validateNetworkStep() {
                             state.onboardingStep = 3
                         }
@@ -491,7 +496,7 @@ struct OnboardingWizardView: View {
                     Text("确认防护策略")
                         .font(ShieldType.title2)
                         .foregroundColor(palette.inkPrimary)
-                    Text("已按推荐方案为你勾选，每一项都真实生效并支持随时还原")
+                    Text("确认各项设置后保存。系统授权和核验结果将在下一步显示。")
                         .font(ShieldType.body2Regular)
                         .foregroundColor(palette.labelColor)
                 }
@@ -520,7 +525,7 @@ struct OnboardingWizardView: View {
                                     .font(ShieldType.captionMedium)
                                     .foregroundColor(palette.subtleLabelColor)
                             }
-                            Text("在 macOS 防火墙层拦截 IPv6、QUIC、WebRTC 与直连 DNS 泄露")
+                            Text("规则对整台 Mac 生效，限制 IPv6、常见 QUIC、STUN 和直连 DNS，可能影响其他应用。")
                                 .font(ShieldType.body2Regular)
                                 .foregroundColor(palette.labelColor)
                         }
@@ -576,9 +581,16 @@ struct OnboardingWizardView: View {
                     Rectangle().fill(palette.dividerColor).frame(height: 1).padding(.leading, 62)
                     optionRow(
                         icon: "sunrise.fill",
-                        title: "开机静默守护与每日体检",
-                        detail: "登录自动启动状态栏雷达，每天定时检查防线状态",
+                        title: "登录时启动",
+                        detail: "登录 macOS 后自动运行菜单栏应用",
                         isOn: $state.enableAutostart
+                    )
+                    Rectangle().fill(palette.dividerColor).frame(height: 1).padding(.leading, 62)
+                    optionRow(
+                        icon: "calendar.badge.clock",
+                        title: "每日自动巡检",
+                        detail: "定时联网检查出口与 DNS，并检查本机防护状态",
+                        isOn: $state.enableDailyPatrol
                     )
                 }
                 .background(RoundedRectangle(cornerRadius: 15, style: .continuous).fill(palette.recessedTray))
@@ -586,7 +598,7 @@ struct OnboardingWizardView: View {
 
                 if state.isApplying {
                     ShieldTaskProgressCard(
-                        heading: "正在为你部署全套安全防线…",
+                        heading: "正在保存设置并核验状态…",
                         steps: [
                             .init(id: "cfg", title: "写入出口绑定与身份配置", detail: "本地隔离目录", isActive: state.applyStage == 0, isDone: state.applyStage > 0),
                             .init(id: "aegis", title: "同步 Aegis 浏览器与断线保护", detail: "自动就绪", isActive: state.applyStage == 0, isDone: state.applyStage > 0),
@@ -614,12 +626,11 @@ struct OnboardingWizardView: View {
                     }
                     Spacer()
                     ShieldPrimaryButton(
-                        title: state.isApplying ? "正在部署并验证…" : "一键开启防护",
+                        title: state.isApplying ? "正在部署并验证…" : "保存并核验",
                         icon: "checkmark.shield.fill",
                         isLoading: state.isApplying,
                         palette: palette
                     ) {
-                        state.enableDailyPatrol = state.enableAutostart
                         state.applyOnboarding(vm: vm)
                     }
                 }
@@ -657,26 +668,31 @@ struct OnboardingWizardView: View {
         let ruleCount = vm.pfStatus?.active_rules_count ?? 0
         let port = Int(state.proxyPortText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 7897
         let hasDesktop = desktopInstalled.value
-        let gateRunning = vm.gateStatus?.running ?? (state.setupReport?.ok == true)
-        let aegisReady = vm.aegisStatus?.installed ?? (state.setupReport?.ok == true)
+        let gateReady = vm.exitReady && vm.snapshot.proxy_port == port
+            && vm.snapshot.expected_ip == state.expectedIP.trimmingCharacters(in: .whitespacesAndNewlines)
+        let aegis = vm.aegisStatus
+        let aegisReady = gateReady && aegis?.supported == true && aegis?.installed == true
+            && aegis?.configured == true && aegis?.gate_ready == true
+            && aegis?.gate_port == vm.gateStatus?.gate_port
+            && aegis?.identity.profile_id == vm.profileStore?.activeProfile?.id
 
         return VStack(alignment: .leading, spacing: 18) {
             DeploymentCompletionView(
-                title: "全套防线已准备就绪",
-                subtitle: purify.purifiedInOnboarding
-                    ? "本机空间已澄明且全套防护已锁定，启用新号前请核对下方外部风控清单"
-                    : "你的 Claude 专属安全环境已锁定，随时开始安心使用",
+                title: gateReady ? "出口已核验" : "设置已保存",
+                subtitle: gateReady ? "已核对当前线路。可在下方查看各项防护状态。"
+                    : "出口尚未放行。请在控制台核对线路，确认后再启动。",
                 expectedIP: state.expectedIP.trimmingCharacters(in: .whitespacesAndNewlines),
                 proxyPort: port,
                 targetTZ: state.targetTZ.trimmingCharacters(in: .whitespacesAndNewlines),
                 actions: state.setupReport?.actions ?? [],
+                warnings: state.setupReport?.warnings ?? [],
                 pfActive: pfActive,
                 pfRuleCount: ruleCount,
                 pfMessage: state.pfActivationMessage,
-                gateRunning: gateRunning,
+                gateReady: gateReady,
                 aegisReady: aegisReady,
                 desktopInstalled: hasDesktop,
-                urlRouterActive: (vm.aegisStatus?.oauth_takeover ?? true) ? vm.isSystemURLRouterActive : true,
+                login: vm.loginTakeover,
                 onAuthorizeURLRouter: { vm.enableSystemURLRouter() },
                 palette: palette,
                 onOpenAegis: {
@@ -692,13 +708,9 @@ struct OnboardingWizardView: View {
             )
 
             if purify.purifiedInOnboarding {
-                PurifyHonestChecklist(
+                ResetSummary(
                     localVerifiedClean: purify.executionReport?.verified_clean == true,
                     newExitIP: state.expectedIP.trimmingCharacters(in: .whitespacesAndNewlines),
-                    checkedNewIP: $purify.checkedNewIP,
-                    checkedPayment: $purify.checkedNewPayment,
-                    checkedPhoneEmail: $purify.checkedNewPhoneEmail,
-                    checkedWarmupPace: $purify.checkedWarmupPace,
                     palette: palette
                 )
             }

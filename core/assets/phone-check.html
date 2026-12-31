@@ -8,11 +8,11 @@
 <title>Claude Shield · 手机体检</title>
 <style>
   :root {
-    --bg: #F4F5F2; --card: #FFFFFF; --tray: #F0F1EE; --ink: #15171A; --label: #5B6169; --sub: #8A9099; --line: rgba(0,0,0,.07);
-    --good: #16A34A; --warn: #C2790A; --danger: #DC2626; --unknown: #8A9099; --accent: #1F8A70;
+    --bg: #F4F5F2; --card: #FFFFFF; --tray: #F0F1EE; --ink: #15171A; --label: #5B6169; --sub: #666E76; --line: rgba(0,0,0,.07);
+    --good: #147540; --warn: #97570A; --danger: #DC2626; --unknown: #8A9099; --accent: #1F8A70;
   }
   @media (prefers-color-scheme: dark) {
-    :root { --bg: #0E1013; --card: #191C20; --tray: #22262B; --ink: #F2F4F5; --label: #A3A9B1; --sub: #7C838C; --line: rgba(255,255,255,.08);
+    :root { --bg: #0E1013; --card: #191C20; --tray: #22262B; --ink: #F2F4F5; --label: #A3A9B1; --sub: #A3A9B1; --line: rgba(255,255,255,.08);
       --good: #34D399; --warn: #FBBF24; --danger: #F87171; --unknown: #7C838C; --accent: #38D59A; }
   }
   * { box-sizing: border-box; }
@@ -44,20 +44,33 @@
   .issue .pts { flex: none; font-size: 12px; font-weight: 700; padding: 3px 9px; border-radius: 99px; white-space: nowrap; }
   .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .tile { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 11px 12px; display: flex; gap: 8px; min-width: 0; }
-  .tile .t { font-size: 13px; } .tile .d { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tile .t { font-size: 13px; } .tile .d { font-size: 12px; overflow-wrap: anywhere; }
   .tile .ico { width: 18px; height: 18px; font-size: 11px; }
   .tile .pts { flex: none; font-size: 11px; font-weight: 700; color: var(--sub); }
   .note { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border-radius: 14px; border: 1px dashed var(--line); margin-bottom: 8px; }
   .allgood { display: flex; gap: 10px; align-items: center; font-weight: 600; padding: 4px 6px; }
-  .group { padding: 4px 16px; }
-  .row { display: flex; gap: 11px; align-items: flex-start; padding: 12px 0; border-top: 1px solid var(--line); }
-  .row:first-child { border-top: 0; }
   .ico { flex: none; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; color: #fff; font-size: 13px; font-weight: 800; margin-top: 1px; }
   .grow { flex: 1; min-width: 0; }
   .t { font-weight: 600; font-size: 15px; }
   .d { color: var(--label); font-size: 13px; margin-top: 2px; word-break: break-word; }
-  .tail { flex: none; font-size: 12px; font-weight: 700; margin-top: 3px; white-space: nowrap; }
-  ol { margin: 0; padding-left: 20px; } ol li { margin: 7px 0; font-size: 14px; }
+  body { max-width: 580px; margin-inline: auto; }
+  .intro { text-align: left; }
+  .intro h2 { margin: 0 0 4px; font-size: 22px; letter-spacing: -.4px; }
+  .intro p { color: var(--label); font-size: 14px; margin: 0; }
+  .intro section { display: flex; gap: 12px; padding-block: 15px; border-bottom: 1px solid var(--line); }
+  .intro .index { background: var(--tray); color: var(--accent); flex: 0 0 30px; height: 30px; border-radius: 10px;
+                  display: grid; place-items: center; font-weight: 700; }
+  .intro strong { display: block; margin-bottom: 4px; }
+  .intro label { display: flex; align-items: center; gap: 8px; padding: 14px 0; font-size: 14px; }
+  input { accent-color: var(--accent); width: 19px; height: 19px; margin: 0; }
+  button { display: block; width: 100%; border: none; border-radius: 13px; background: var(--ink);
+           color: var(--card); font: inherit; font-weight: 650; font-size: 16px; padding: 14px; cursor: pointer; }
+  button:active { opacity: .8; }
+  button:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+  details { font-size: 13px; margin: 13px 0 0; color: var(--label); }
+  summary { cursor: pointer; font-weight: 600; padding-block: 4px; }
+  @media (max-width: 380px) { .tiles { grid-template-columns: 1fr; } .hero { padding: 16px; } .intro section { gap: 9px; } }
+  @media (prefers-color-scheme: dark) { .ico { color: #15171a; } }
   .spin { width: 40px; height: 40px; margin: 8px auto 14px; border: 4px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: s .8s linear infinite; }
   @keyframes s { to { transform: rotate(360deg); } }
   @media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
@@ -67,29 +80,32 @@
 <body>
 <header>
   <div class="logo"><svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2 4 5v6c0 5 3.4 9.3 8 11 4.6-1.7 8-6 8-11V5l-8-3Z"/></svg></div>
-  <div><h1>手机网络体检</h1><p class="sub">看看这台手机的网络，在 Claude 眼里是什么样</p></div>
+  <div><h1>手机网络体检</h1><p class="sub">对比手机与 Mac 的网络出口</p></div>
 </header>
 
-<div class="card hero" id="hero">
-  <div class="spin"></div>
-  <div class="headline" id="wait">正在检测，大约 10 秒…</div>
-  <p class="sub">请保持此页面打开</p>
+<main>
+<div class="card hero" id="hero" role="status" aria-live="polite" aria-atomic="true">
+  <div class="intro">
+    <h2>开始前，确认网络可信</h2>
+    <p>外部检测会在你点按后开始，通常需要 10–25 秒。</p>
+    <section><span class="index" aria-hidden="true">1</span><div>
+      <strong>手机检测网络出口</strong>
+      <p>ipify 和 IP-API 会收到来自手机的请求。WebRTC 将连接 Google 和 Cloudflare 的 STUN 服务，可能暴露代理外的 IP。</p>
+    </div></section>
+    <section><span class="index" aria-hidden="true">2</span><div>
+      <strong>把结果交给这台 Mac</strong>
+      <p>出口地址、DNS 和 WebRTC 检测结果会通过局域网 HTTP 明文发送。Mac 可能向外部服务查询手机 IP 的地区和信誉。</p>
+      <details><summary>哪些服务会收到手机 IP？</summary>
+        Scamalytics、proxycheck.io、IPinfo、ipwho.is、ipapi.is 和 IPQuery。检测结果仅供本次网络排查使用。
+      </details>
+    </div></section>
+    <label><input id="timezone" type="checkbox">同时发送手机时区进行比对（可选）</label>
+    <button type="button" id="start">开始体检</button>
+  </div>
 </div>
-
 <div id="groups"></div>
-
-<h3>推荐的手机设置</h3>
-<div class="card">
-  <ol>
-    <li>把系统首选语言设为英文（English）。</li>
-    <li>关闭“自动设置时区”，手动设为出口所在城市。</li>
-    <li>让 Claude App 走代理规则，与 Mac 使用同一地区的节点。</li>
-    <li>在代理软件里关闭 IPv6。</li>
-    <li>在代理软件里切换为全局模式，或开启 Fake-IP / 远程 DNS（避免用国内 DNS 解析海外域名）。</li>
-  </ol>
-</div>
-
-<p class="foot">分数只评估网络与设备环境这一层，不代表账号本身的状态。<br>此一次性体检页 5 分钟后自动销毁，不保存日志或记录；结果仅发回你的电脑。</p>
+</main>
+<p class="foot">二维码仅供本人使用，5 分钟内可提交一次。<br>使用公共 Wi-Fi 时请关闭此页，不要分享链接。</p>
 
 <script>
 "use strict";
@@ -97,29 +113,56 @@ const ICON = { pass: ["✓", "var(--good)"], warn: ["!", "var(--warn)"], fail: [
 const LEVEL_ICON = { good: "✓", warn: "!", danger: "✕", unknown: "?" };
 const IP_RE = /^[0-9a-fA-F:.]{3,45}$/;
 
-function withTimeout(promise, ms) {
-  return Promise.race([promise, new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), ms))]);
+const endpoint = location.pathname;
+try { history.replaceState(null, "", "/"); } catch (_) {}
+const active = new Set();
+let closed = false;
+window.addEventListener("pagehide", () => {
+  closed = true;
+  for (const stop of active) stop();
+}, { once: true });
+
+async function request(url, ms, options = {}, parseJSON = true) {
+  if (closed) throw new Error("closed");
+  const controller = new AbortController();
+  const stop = () => controller.abort();
+  active.add(stop);
+  const timer = setTimeout(stop, ms);
+  try {
+    const r = await fetch(url, {
+      ...options, cache: "no-store", credentials: "omit", redirect: "error",
+      referrerPolicy: "no-referrer", signal: controller.signal
+    });
+    if (!r.ok || closed) throw new Error("unavailable");
+    return parseJSON ? await r.json() : await r.text();
+  } finally {
+    clearTimeout(timer);
+    active.delete(stop);
+  }
 }
 
 async function echoIp(url) {
   try {
-    const r = await withTimeout(fetch(url, { cache: "no-store", referrerPolicy: "no-referrer" }), 6000);
-    if (!r.ok) return null;
-    const j = await r.json();
+    const j = await request(url, 6000);
     return typeof j.ip === "string" && IP_RE.test(j.ip) ? j.ip : null;
-  } catch (e) { return null; }
+  } catch (_) { return null; }
 }
 
 function webrtcProbe() {
   if (!window.RTCPeerConnection) return Promise.resolve({ status: "unsupported", ips: [] });
   return new Promise((resolve) => {
     const ips = new Set();
-    let done = false, pc;
+    let done = false, pc, timer;
     const finish = (status) => {
       if (done) return; done = true;
+      active.delete(cancel);
+      clearTimeout(timer);
       try { pc && pc.close(); } catch (e) {}
       resolve({ status, ips: Array.from(ips) });
     };
+    const cancel = () => finish("error");
+    active.add(cancel);
+    timer = setTimeout(() => finish("timeout"), 6000);
     try {
       pc = new RTCPeerConnection({ iceServers: [{ urls: ["stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478"] }] });
       pc.onicecandidate = (e) => {
@@ -131,66 +174,28 @@ function webrtcProbe() {
       pc.createDataChannel("probe");
       pc.createOffer().then((o) => pc.setLocalDescription(o)).catch(() => finish("error"));
     } catch (e) { finish("error"); }
-    setTimeout(() => finish("timeout"), 6000);
   });
 }
 
 function randomHex32() {
   const b = new Uint8Array(16);
-  if (window.crypto && crypto.getRandomValues) crypto.getRandomValues(b);
-  else for (let i = 0; i < 16; i++) b[i] = Math.floor(Math.random() * 256);
+  crypto.getRandomValues(b);
   let out = "";
   for (let i = 0; i < 16; i++) out += b[i].toString(16).padStart(2, "0");
   return out;
 }
 
-async function ednsOnce(signal) {
+async function dnsProbe() {
   try {
-    const r = await fetch("https://" + randomHex32() + ".edns.ip-api.com/json", {
-      cache: "no-store", referrerPolicy: "no-referrer", signal
-    });
-    if (!r.ok) return null;
-    const j = await r.json();
-    const str = (v) => (typeof v === "string" && v.trim() ? v.trim() : null);
-    const ip = str(j && j.dns && j.dns.ip);
-    const geo = str(j && j.dns && j.dns.geo);
-    const ecsGeo = str(j && j.edns && j.edns.geo);
-    if (!geo && !ecsGeo) return null;
-    return { status: "ok", ip: ip && IP_RE.test(ip) ? ip : null, geo, ecs_geo: ecsGeo };
-  } catch (e) { return null; }
-}
-
-function dnsProbe() {
-  return new Promise((resolve) => {
-    const ac = typeof AbortController !== "undefined" ? new AbortController() : null;
-    const signal = ac ? ac.signal : undefined;
-    let done = false, hedged = false, pending = 0, hedgeTimer = null, budgetTimer = null;
-    const finish = (res) => {
-      if (done) return; done = true;
-      if (hedgeTimer) clearTimeout(hedgeTimer);
-      if (budgetTimer) clearTimeout(budgetTimer);
-      try { ac && ac.abort(); } catch (e) {}
-      resolve(res);
-    };
-    const launch = () => {
-      pending++;
-      ednsOnce(signal).then((ans) => {
-        pending--;
-        if (done) return;
-        if (ans) { finish(ans); return; }
-        if (!hedged) {
-          hedged = true;
-          if (hedgeTimer) { clearTimeout(hedgeTimer); hedgeTimer = null; }
-          launch();
-        } else if (pending === 0) {
-          finish({ status: "error", ip: null, geo: null, ecs_geo: null });
-        }
-      });
-    };
-    budgetTimer = setTimeout(() => finish({ status: "timeout", ip: null, geo: null, ecs_geo: null }), 7500);
-    hedgeTimer = setTimeout(() => { if (!done && !hedged) { hedged = true; launch(); } }, 2200);
-    launch();
-  });
+    const j = await request("https://" + randomHex32() + ".edns.ip-api.com/json", 7500);
+    const text = (v) => (typeof v === "string" && v.trim() ? v.trim().slice(0, 120) : null);
+    const ip = text(j.dns && j.dns.ip);
+    const geo = text(j.dns && j.dns.geo);
+    const ecs_geo = text(j.edns && j.edns.geo);
+    return { status: geo || ecs_geo ? "ok" : "error", ip: ip && IP_RE.test(ip) ? ip : null, geo, ecs_geo };
+  } catch (error) {
+    return { status: error.name === "AbortError" ? "timeout" : "error" };
+  }
 }
 
 function el(tag, attrs, ...kids) {
@@ -224,12 +229,9 @@ function render(result) {
     el("span", {}, level.grade === "?" ? "无法评分" : level.grade + " 级"));
   const badge = el("span", { cls: "badge", style: "color:" + color + ";background:color-mix(in srgb," + color + " 15%,transparent)" },
     (LEVEL_ICON[level.tone] || "?") + "  " + (level.grade === "?" ? level.label : level.grade + " · " + level.label));
-  const same = result.phone_ip && result.phone_ip === result.mac_ip;
-  const bothCountries = !!(result.phone_country && result.mac_country);
-  const sameCountry = bothCountries && result.phone_country === result.mac_country;
-  const diffCountry = bothCountries && result.phone_country !== result.mac_country;
-  const linkText = same ? "= 同一出口" : sameCountry ? "⇄ 同一地区" : diffCountry ? "≠ 不同国家" : (result.phone_ip && result.mac_ip ? "! 地区待确认" : "? 无法比对");
-  const linkColor = same || sameCountry ? "var(--good)" : diffCountry ? "var(--danger)" : (result.phone_ip && result.mac_ip ? "var(--warn)" : "var(--unknown)");
+  const comparison = (result.items || []).find((item) => item.key === "same_exit");
+  const linkText = { pass: "与 Mac 同一出口", warn: "与 Mac 的出口不同", fail: "与 Mac 的出口地区不同" }[comparison?.status] || "暂时无法比对";
+  const linkColor = (ICON[comparison?.status] || ICON.unknown)[1];
   const side = (label, ip, cc) => el("div", { cls: "side" }, el("small", {}, label), el("div", {}, (ip || "未知") + (cc ? "  " + cc : "")));
   const lost = (result.items || []).reduce((a, i) => a + (i.penalty || 0), 0);
   hero.replaceChildren(
@@ -237,8 +239,9 @@ function render(result) {
     badge,
     el("div", { cls: "headline" }, level.headline || "检测完成"),
     el("div", { cls: "compare" }, side("手机", result.phone_ip, result.phone_country),
-      el("div", { cls: "link", style: "color:" + linkColor + ";background:color-mix(in srgb," + linkColor + " 14%,transparent)" }, linkText), side("Mac", result.mac_ip, result.mac_country)),
-    lost > 0 ? el("div", { cls: "lost" }, "共扣 " + lost + " 分，每一项扣分都标在下方") : ""
+      el("div", { cls: "link", style: "color:" + linkColor + ";background:color-mix(in srgb," + linkColor + " 14%,transparent)" }, linkText)),
+    result.score == null ? "" : el("div", { cls: "lost" }, result.score < 100 - lost
+      ? "部分异常或未完成的检测限制了最高分" : "本次检测扣 " + lost + " 分")
   );
   // Problem-first: what needs fixing, then compact passed tiles, then unverified items.
   const items = result.items || [];
@@ -260,8 +263,13 @@ function render(result) {
         el("div", { cls: "grow" }, el("div", { cls: "t" }, it.title), el("div", { cls: "d" }, it.detail)),
         el("div", { cls: "pts", style: "color:" + c + ";background:color-mix(in srgb," + c + " 15%,transparent)" }, pts)));
     }
-  } else if (result.score != null) {
+  } else if (!unknown.length && passed.length && result.score != null) {
     box.append(el("div", { cls: "card allgood" }, el("div", { cls: "ico", style: "background:var(--good)" }, "✓"), "没有需要处理的问题"));
+  }
+  if (unknown.length) {
+    box.append(title("未能检测", unknown.length));
+    for (const it of unknown) box.append(el("div", { cls: "note" }, ico("unknown"), el("div", { cls: "grow" },
+      el("div", { cls: "t" }, it.title), el("div", { cls: "d" }, it.detail)), it.penalty > 0 ? "−" + it.penalty : ""));
   }
   if (passed.length) {
     box.append(title("已通过", passed.length));
@@ -270,47 +278,56 @@ function render(result) {
       it.penalty > 0 ? el("div", { cls: "pts" }, "−" + it.penalty) : ""));
     box.append(grid);
   }
-  if (unknown.length) {
-    box.append(title("未能检测", unknown.length));
-    for (const it of unknown) box.append(el("div", { cls: "note" }, ico("unknown"), el("div", { cls: "grow" }, el("div", { cls: "t" }, it.title), el("div", { cls: "d" }, it.detail))));
-  }
+}
+
+function progress(text) {
+  document.getElementById("hero").replaceChildren(
+    el("div", { cls: "spin", "aria-hidden": "true" }),
+    el("div", { cls: "headline" }, text),
+    el("p", { cls: "sub" }, "请保持此页面和 Mac 体检窗口打开")
+  );
 }
 
 async function run() {
-  const [ip, ip6Only, ip64, rtc, dns] = await Promise.all([
-    echoIp("https://api.ipify.org?format=json"),
-    echoIp("https://api6.ipify.org?format=json"),
-    echoIp("https://api64.ipify.org?format=json"),
-    webrtcProbe(),
-    dnsProbe()
-  ]);
-  const v6Found = (ip6Only && ip6Only.includes(":")) ? ip6Only : (ip64 && ip64.includes(":") ? ip64 : null);
-  const ipv6Status = v6Found ? "ok" : (ip64 ? "ok" : "failed");
-  let tz = null;
-  try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || null; } catch (e) {}
-  const report = {
-    ip, ipv6: v6Found || ip64, ipv6_status: ipv6Status,
-    webrtc_ips: rtc.ips, webrtc_status: rtc.status,
-    dns_ip: dns.ip, dns_geo: dns.geo, dns_ecs_geo: dns.ecs_geo, dns_status: dns.status,
-    timezone: tz, languages: Array.from(navigator.languages || [navigator.language]).filter(Boolean).slice(0, 5)
-  };
+  const shareTime = document.getElementById("timezone").checked;
+  let ip = null;
   try {
-    const r = await withTimeout(fetch(location.pathname, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(report), cache: "no-store"
-    }), 25000);
-    if (!r.ok) throw new Error("http " + r.status);
-    render(await r.json());
-  } catch (e) {
-    // The Mac could not be reached or the link expired: NOTHING is shown as passed.
-    render({
+    progress("正在确认二维码是否有效…");
+    // Revalidate locally before starting even one external or STUN request.
+    await request(endpoint, 4000, {}, false);
+    if (closed) return;
+    progress("正在检测网络出口…");
+    const [v4, ip6Only, ip64, rtc, dns] = await Promise.all([
+      echoIp("https://api.ipify.org?format=json"),
+      echoIp("https://api6.ipify.org?format=json"),
+      echoIp("https://api64.ipify.org?format=json"),
+      webrtcProbe(),
+      dnsProbe()
+    ]);
+    if (closed) return;
+    ip = v4 || ip64 || ip6Only;
+    const ipv6 = [ip6Only, ip64].find((addr) => addr && addr.includes(":")) || ip64;
+    const report = {
+      ip, ipv6, ipv6_status: ipv6 ? "ok" : "failed",
+      webrtc_ips: rtc.ips, webrtc_status: rtc.status,
+      dns_ip: dns.ip, dns_geo: dns.geo, dns_ecs_geo: dns.ecs_geo, dns_status: dns.status
+    };
+    if (shareTime) report.timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || null;
+    progress("正在与 Mac 的出口比对…");
+    const result = await request(endpoint, 25000, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(report)
+    });
+    if (!closed) render(result);
+  } catch (_) {
+    if (!closed) render({
       score: null,
-      level: { grade: "?", label: "无法评分", tone: "unknown", headline: "没能把结果发回电脑，请在电脑上重新生成二维码后再扫。" },
+      level: { grade: "?", label: "无法评分", tone: "unknown", headline: "无法连接 Mac，请重新生成二维码后再试。" },
       phone_ip: ip,
-      items: [{ group: "exit", title: "检测结果", status: "unknown", penalty: 0, detail: "链接可能已过期、电脑端已关闭弹窗，或网络暂时中断" }]
+      items: [{ group: "exit", title: "检测结果", status: "unknown", penalty: 0, detail: "链接可能已过期，或局域网连接已中断。" }]
     });
   }
 }
-run();
+document.getElementById("start").addEventListener("click", run, { once: true });
 </script>
 </body>
 </html>

@@ -145,7 +145,16 @@ fn purity_scoring_grades_s_a_b_c_f_deterministically() {
     // Partial DNS (only proxy verified, TUN missing) must NOT claim zero leaks
     let mut partial_dns = base_signals(&dns);
     partial_dns.dns_tun = &unknown_dns;
-    let (_, _, _, pfactors) = evaluate_purity_score(&partial_dns);
+    let (partial_score, _, _, pfactors) = evaluate_purity_score(&partial_dns);
+    assert!(partial_score <= 77);
+    for incomplete in [
+        DnsProbeInfo { ip: None, ..dns.clone() },
+        DnsProbeInfo { ip: Some("127.0.0.1".into()), ..dns.clone() },
+        DnsProbeInfo { geo: Some("unknown - test".into()), ..dns.clone() },
+    ] {
+        assert!(!is_dns_verified(&dns, &incomplete));
+        assert!(!is_dns_verified(&incomplete, &dns));
+    }
     assert!(pfactors.iter().any(|f| f.severity == "warn" && f.title.contains("未完成")));
 
     // All fraud sources failing must NEVER score 100/S
@@ -229,7 +238,7 @@ fn classify_exit_channels_truth_table_is_symmetric_and_strict() {
 
 #[test]
 fn service_timeout_is_not_drift_and_transit_is_not_a_penalty() {
-    let dns = DnsProbeInfo { geo: Some("US".into()), ip: None, leaked: false };
+    let dns = DnsProbeInfo { geo: Some("US".into()), ip: Some("1.1.1.1".into()), leaked: false };
     let mut s = base_signals(&dns);
     s.system_canary_ip = Some("192.0.2.2");
     assert_eq!(evaluate_purity_score(&s).0, 100);
@@ -245,7 +254,7 @@ fn service_timeout_is_not_drift_and_transit_is_not_a_penalty() {
 
 #[test]
 fn only_distinct_valid_system_exits_add_a_factor() {
-    let dns = DnsProbeInfo { geo: Some("US".into()), ip: None, leaked: false };
+    let dns = DnsProbeInfo { geo: Some("US".into()), ip: Some("1.1.1.1".into()), leaked: false };
     let mut s = base_signals(&dns);
     let factors = |s: &PuritySignals<'_>| evaluate_purity_score(s).3;
     let baseline = factors(&s).len();

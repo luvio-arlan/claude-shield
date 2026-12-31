@@ -189,7 +189,7 @@ struct UsageAdviceDialogView: View {
                     Image(systemName: "info.circle")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundColor(palette.subtleLabelColor)
-                    Text("以上建议基于本机记录，旨在帮助你保持平稳的使用节奏，无法保证账号不被封禁。")
+                    Text("以上建议基于本机记录，实际用量和限额以服务端为准。")
                         .font(ShieldType.captionRegular)
                         .foregroundColor(palette.subtleLabelColor)
                         .fixedSize(horizontal: false, vertical: true)

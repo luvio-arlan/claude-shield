@@ -1,59 +1,60 @@
 # 构建、发布与回滚
 
-[返回使用指南](../README.md) · [查看发布记录](../CHANGELOG.md)
+[使用指南](../README.md) · [版本记录](../CHANGELOG.md) · [安装包核验](../README.md#下载核验)
 
-仅发布 Apple Silicon Mac 版本。[VERSION](../VERSION) 是版本号来源。移动端只同步版本，Windows 保留历史源码和下载，不参与同步。
-
-## 核验与回滚
-
-从[正式版页面](https://github.com/luvio-arlan/claude-shield/releases/latest)下载一个安装包和同版的 `SHA256SUMS.txt`，放入同一空目录。在该目录打开终端，运行以下命令。
-
-```bash
-shasum -a 256 Claude-Shield-v*-macOS-arm64.*
-cat SHA256SUMS.txt
-```
-
-按**完整文件名**核对清单中对应的 64 位十六进制字符，不一致请停止安装。校验值不能代替开发者签名或公证。
-
-需要回退时，从[全部版本](https://github.com/luvio-arlan/claude-shield/releases)选择上一个稳定版，按同样的步骤校验。保存工作并退出应用，重新安装后检查主程序、Aegis 和闸门版本及放行状态。
+只发布 Apple Silicon Mac 版。版本来自 [VERSION](../VERSION)。移动端保持兼容，Windows 源码与历史下载保留在原版本。
 
 ## 本地验证
 
-在 Apple Silicon Mac 上安装[固定 Rust 工具链](../rust-toolchain.toml) 和 Xcode Command Line Tools。
+在 Apple Silicon Mac 上安装 Xcode 命令行工具和[项目指定的 Rust 工具链](../rust-toolchain.toml)。首次检出后启用 Git 钩子。
 
 ```bash
-./scripts/shield.sh hooks           # 首次检出时启用 Git 钩子
+./scripts/shield.sh hooks
 python3 scripts/sync-version.py --check
-./scripts/shield.sh lint            # 静态检查
-./scripts/shield.sh test            # 完整检查
-./scripts/shield.sh build           # 含完整检查、性能预算和打包
+./scripts/shield.sh lint
+./scripts/shield.sh audit
+./scripts/shield.sh test
+./scripts/shield.sh build
 ```
 
-核心测试需要绑定回环端口并读取 `kern.bootsessionuuid`。遇到权限错误时先检查这两项，再重跑完整检查。
-
-`./scripts/shield.sh clean` 会删除本地构建产物（包括 `dist/` 安装包）和工具缓存。需要留存的安装包请先移出构建目录。
-
-切换回归使用本机模拟端口。200 次推送采样从闸门变更计时到本机套接字读回并解码。网络探测、磁盘持久化和屏幕绘制另计。安装包体积上限见 [perf/budget.json](../perf/budget.json)。
-
-在 macOS 上运行 `./scripts/shield.sh dev` 会替换本机应用、同步命令行并重启闸门。重载前保存工作，重载后核对主程序、Aegis 和核心版本，确认保护状态。不要在生产线路上做切换压测。
+- `audit` 联网读取 RustSec 公告，检查两份锁文件。缺少指定版本的 cargo-audit 时临时安装，结束后清理。
+- `test` 检查 Rust、Swift、Aegis、手机体检页和更新回滚。测试需要回环端口和系统启动标识。切换回归使用模拟端口。
+- `build` 包含完整测试、[体积预算](../perf/budget.json)和双包核验。产物在 `dist/`。清理命令 `clean` 会删除安装包和本地编译缓存。
+- `dev` 会替换本机应用、同步命令行并重启闸门。请先保存工作，重载后核对版本与线路。
 
 ## 正式发布
 
-1. 在 macOS 上切到 `main`，确认工作区干净，核对远程提交和标签，按 [CHANGELOG](../CHANGELOG.md) 现有格式写好本版说明并提交。
-2. 运行 `./scripts/shield.sh release X.Y.Z`。脚本同步版本、补齐更新日志、并行运行 Rust 与 Swift 检查、提交版本并原子推送分支和带注释的标签。预演可加 `--dry-run`，会在工作区留下版本改动。
-3. [跟踪发布任务](https://github.com/luvio-arlan/claude-shield/actions/workflows/release.yml)。macOS 15（Xcode 26.3）打包和冒烟测试通过后才创建草稿。DMG、ZIP 和 `SHA256SUMS.txt` 均上传成功且版本高于当前正式版时才发布。
+1. 在 `main` 写好并提交本版更新说明。确认工作区干净、远端分支同步且目标标签尚未使用。
+2. 运行 `./scripts/shield.sh release X.Y.Z`。脚本同步版本，执行质量检查，创建提交和带注释的标签，原子推送。加 `--dry-run` 可预演，版本改动会保留。
+3. 确认同一提交的 [CI](../.github/workflows/ci.yml) 和 [Release](../.github/workflows/release.yml) 均通过。云端在签名前审计依赖，打包后核对草稿的文件名、数量、大小和摘要，版本高于现有正式版才发布。
+4. 若构建机排队超时，先等[现有重试流程](../.github/workflows/requeue-on-runner-timeout.yml)结束。基础设施故障可重跑，修改源码须使用新标签。
 
-构建机排队超时会被 `requeue-on-runner-timeout` 自动重新排队（最多 4 次，并轮换镜像）；超过次数再手动执行 `gh workflow run release.yml --ref main -f release_tag=vX.Y.Z -f macos_image=macos-latest`。
+## 核验与回滚
 
-分别确认 [CI](https://github.com/luvio-arlan/claude-shield/actions/workflows/ci.yml) 和发布任务成功。用 `gh release view` 核对最新正式版。下载两个包和同版清单，运行 `shasum -a 256 -c SHA256SUMS.txt`。解压后按[工作流](../.github/workflows/release.yml)复核应用签名、Aegis 和核心版本。
+在发布标签对应的源码目录执行，下载到新建的空目录，核对 GitHub 来源证明和本机包内容。
 
-临时故障可重跑失败任务。需要改代码时保留原标签，发布新补丁版。正式版出现回归时，将上一稳定版恢复为 Latest，标记问题版本为预发布，补充回归测试并还原问题提交。
+```bash
+TAG="v$(cat VERSION)"
+OUT="$(mktemp -d)"
+gh release view --json tagName,isDraft,isPrerelease
+gh release download "$TAG" --dir "$OUT"
+for file in "$OUT"/*; do
+  gh attestation verify "$file" --repo luvio-arlan/claude-shield \
+    --source-ref "refs/tags/$TAG" \
+    --signer-workflow luvio-arlan/claude-shield/.github/workflows/release.yml || exit 1
+done
+./scripts/verify-release.sh "$OUT"
+```
+
+核对 Latest 标签。脚本检查 SHA-256、只读挂载 DMG，并比对 ZIP 与 DMG 内的签名、架构、版本、最低系统和核心摘要。只有受信来源的安装包才可执行此步骤，其中包含一次核心版本查询。
+
+若出现回归，先将上一稳定版恢复为 Latest，把问题版标记为预发布并说明原因。保留原标签，补充回归测试再发补丁。用户回退前请保存工作、备份配置并退出应用，核验旧包后重新安装，再确认闸门、Aegis 和防火墙状态。
 
 ## 签名与公证
 
-未配置签名时使用临时签名。配置后若签名或公证失败应停止发布。
+未配置凭据时使用临时签名。配置不完整、签名或公证失败时停止发布。GitHub 来源证明不能替代 Apple 公证。
 
-| 用途 | GitHub 配置 | 本机入口 |
-|---|---|---|
-| macOS Developer ID | `APPLE_DEV_CERT_B64`、`APPLE_DEV_CERT_PASS`、`APPLE_SIGN_IDENTITY` | `SHIELD_SIGN_IDENTITY` |
-| macOS 公证 | `APPLE_NOTARY_KEY_B64`、`APPLE_NOTARY_KEY_ID`、`APPLE_NOTARY_ISSUER_ID` | `SHIELD_NOTARY_PROFILE` |
+| 用途 | GitHub Secrets | 本机 |
+| --- | --- | --- |
+| Developer ID | `APPLE_DEV_CERT_B64`、`APPLE_DEV_CERT_PASS`、`APPLE_SIGN_IDENTITY` | `SHIELD_SIGN_IDENTITY` |
+| 公证 | `APPLE_NOTARY_KEY_B64`、`APPLE_NOTARY_KEY_ID`、`APPLE_NOTARY_ISSUER_ID` | `SHIELD_NOTARY_PROFILE` |

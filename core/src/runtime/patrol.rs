@@ -5,7 +5,6 @@ use crate::guard::{
 };
 use crate::purity::{run_purity_audit, PurityReport};
 use crate::purity_score::{classify_exit_channels, ApiExit, ExitChannelState};
-use chrono::Local;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -109,8 +108,7 @@ pub async fn run_scheduled_patrol(cfg: &ShieldConfig, notify: bool, auto_kill: b
     let _patrol_lock = match lock_result {
         Ok(Ok(guard)) => guard,
         Ok(Err(())) => {
-            let now = Local::now();
-            let ts = now.format("%Y-%m-%d %H:%M:%S").to_string();
+            let (ts, unix_ts) = crate::local_time::timestamp_pair();
             return PatrolReport {
                 timestamp: ts.clone(),
                 passed: true,
@@ -121,7 +119,7 @@ pub async fn run_scheduled_patrol(cfg: &ShieldConfig, notify: bool, auto_kill: b
                 auto_healed: Vec::new(),
                 purity: crate::purity::fallback_error_report(cfg, ts),
                 defenses: audit_local_defenses(cfg),
-                unix_ts: now.timestamp(),
+                unix_ts,
             };
         }
         Err(_) => None,
@@ -225,8 +223,7 @@ async fn stop_audited_desktop(pids: &[String]) -> bool {
 }
 
 async fn audit_once(cfg: &ShieldConfig, auto_kill: bool) -> PatrolReport {
-    let started = Local::now();
-    let timestamp = started.format("%Y-%m-%d %H:%M:%S").to_string();
+    let (timestamp, unix_ts) = crate::local_time::timestamp_pair();
     let mut alerts: Vec<String> = Vec::new();
     let mut auto_healed: Vec<String> = Vec::new();
 
@@ -388,7 +385,7 @@ async fn audit_once(cfg: &ShieldConfig, auto_kill: bool) -> PatrolReport {
         purity,
         defenses,
         status: status.to_string(),
-        unix_ts: started.timestamp(),
+        unix_ts,
     }
 }
 
@@ -405,16 +402,14 @@ pub fn patrol_event_detail(r: &PatrolReport) -> String {
 fn handoff_native_patrol_notification(
     cfg: &ShieldConfig,
     unix_ts: i64,
-    title: &str,
-    body: &str,
-    sound: Option<&str>,
+    alerts: usize,
+    repaired: usize,
 ) -> bool {
     if !crate::aegis_install::is_real_home(cfg) {
         return false;
     }
-    let ready = std::fs::read_to_string(cfg.config_dir.join("native_notify_ready"))
-        .map(|s| s.trim() == "1")
-        .unwrap_or(false);
+    let ready = crate::fs_atomic::read_bounded_regular_file(&cfg.config_dir.join("native_notify_ready"), 16)
+        .is_some_and(|s| s.trim_ascii() == b"1");
     if !ready {
         return false;
     }
@@ -424,9 +419,8 @@ fn handoff_native_patrol_notification(
     }
     let payload = serde_json::json!({
         "unix_ts": unix_ts,
-        "title": title,
-        "body": body,
-        "sound": sound,
+        "alerts": alerts,
+        "repaired": repaired,
     });
     let Ok(bytes) = serde_json::to_vec(&payload) else {
         return false;
@@ -438,9 +432,8 @@ fn handoff_native_patrol_notification(
 fn handoff_native_patrol_notification(
     _cfg: &ShieldConfig,
     _unix_ts: i64,
-    _title: &str,
-    _body: &str,
-    _sound: Option<&str>,
+    _alerts: usize,
+    _repaired: usize,
 ) -> bool {
     false
 }
@@ -451,22 +444,18 @@ fn persist(cfg: &ShieldConfig, report: &PatrolReport, notify: bool) {
     crate::shield_events::record_now(cfg, crate::shield_events::kind::PATROL_RESULT, &patrol_event_detail(report));
 
     // An unmeasured run is not news: never wake the user with it.
-    let real_alerts: Vec<&String> = report.alerts.iter().filter(|a| a.as_str() != OFFLINE_NOTE).collect();
-    if notify && (!real_alerts.is_empty() || !report.auto_healed.is_empty()) {
-        let title = if real_alerts.is_empty() {
-            "Claude Shield 自动巡检修复"
+    let alerts = report.alerts.iter().filter(|a| a.as_str() != OFFLINE_NOTE).count();
+    let repaired = report.auto_healed.len();
+    if notify && (alerts > 0 || repaired > 0)
+        && !handoff_native_patrol_notification(cfg, report.unix_ts, alerts, repaired)
+    {
+        // The fallback can appear on the lock screen and in process arguments.
+        let summary = if alerts > 0 {
+            format!("发现 {alerts} 项需要核对的问题，请打开控制台查看。")
         } else {
-            "Claude Shield 巡检发现需要注意的问题"
+            format!("已处理 {repaired} 项设置，请打开控制台查看。")
         };
-        let summary = if !real_alerts.is_empty() {
-            real_alerts.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("；")
-        } else {
-            report.auto_healed.join("；")
-        };
-        let sound = if real_alerts.is_empty() { None } else { Some("Sosumi") };
-        if !handoff_native_patrol_notification(cfg, report.unix_ts, title, &summary, sound) {
-            send_macos_notification(title, &summary, sound);
-        }
+        send_macos_notification("Claude Shield · 每日巡检", &summary, (alerts > 0).then_some("Sosumi"));
     }
 }
 

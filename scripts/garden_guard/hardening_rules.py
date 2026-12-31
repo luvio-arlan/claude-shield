@@ -45,7 +45,9 @@ def _check_gate_and_preempt_hardening(errors: list[str]) -> None:
         + missing_tokens(autopilot_rs, ("sync_core_binary(", "is_stale_gate_daemon(", "restart_stale_gate_daemon(", '"upgrade_restart"'))
         + missing_tokens(gate_ipc_rs, ('"未知控制指令"', 'resp.status.mode != "paused"', "fn ensure_gate_open_after_verified_exit(", "bootout_gate_launch_agent(", "wait_until_gate_stopped("))
         + missing_tokens(lifecycle_rs, ("fn trim_gate_log_in_place(", "fn bind_gate_tcp_with_retry(", "fn install_term_signal_bridge(", "trim_gate_log_in_place(", "bind_gate_tcp_with_retry(", "install_term_signal_bridge("))
-        + missing_tokens(main_rs, ('chrono::Local::now().format("%Y-%m-%d %H:%M:%S")',))
+        + missing_tokens(main_rs, ('eprintln!("[{}] ❌ {}", claude_shield_core::local_time::local_timestamp(), err)',))
+        + missing_tokens(lifecycle_rs, ("crate::local_time::local_timestamp()",))
+        + missing_tokens(read_prod(core_file("local_time.rs")), ('stamp(&TimeZone::system(), Timestamp::now())', 'format!("{} {}", dt.date(), clock(dt))', 'format!("{:02}:{:02}:{:02}", dt.hour(), dt.minute(), dt.second())'))
         + missing_tokens(updater_sw, ('gate-control shutdown',))
     )
     if sync_missing:

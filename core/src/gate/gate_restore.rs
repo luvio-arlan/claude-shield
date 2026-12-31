@@ -19,52 +19,6 @@ pub async fn observe_exit_ip_after_trip(
     Some(observed.map_or_else(|| "unreachable".into(), |t| t.0))
 }
 
-struct RestoreSnapshot {
-    cfg: ShieldConfig,
-    profile: crate::profiles::IdentityProfile,
-    control: Option<MihomoControlState>,
-    backend: ProxyBackendInfo,
-    listener: Option<BackendListenerIdentity>,
-    utun: BTreeMap<String, Vec<Ipv4Addr>>,
-    topology: BTreeMap<String, Vec<Ipv4Addr>>,
-}
-
-// Profile files, optional controller reads and listener inspection must not block TCP resets.
-async fn restore_snapshot(
-    verifier: &GateVerifierConfig,
-    port: u16,
-) -> Result<RestoreSnapshot, Box<ExitVerifyFailure>> {
-    let v = verifier.clone();
-    tokio::task::spawn_blocking(move || {
-        let cfg = v.fresh_config();
-        if cfg.proxy_port != port { return None; }
-        let profile = active_profile(&cfg);
-        let group = profile.mihomo_group.as_deref();
-        let control = bound_control_state(&cfg, v.mihomo_override.as_ref(), true).ok()?;
-        let (backend, listener) = capture_backend_snapshot(port, control.as_ref(), group);
-        let (utun, topology) = v.snapshot_interfaces();
-        Some(RestoreSnapshot {
-            cfg,
-            profile,
-            control,
-            backend,
-            listener,
-            utun,
-            topology,
-        })
-    })
-    .await.ok().flatten()
-    .ok_or_else(|| {
-        Box::new(ExitVerifyFailure {
-            reason: "network_unverified",
-            observed_exit_ip: None,
-            expected_ip: None,
-            backend: port_only_backend(port, None),
-            message: "无法读取网络状态，保持关闭".into(),
-        })
-    })
-}
-
 /// Mandatory live exit-IP check through the selected proxy or bound VPN before `gate_restore`.
 pub async fn verify_exit_for_restore(
     verifier: &GateVerifierConfig,
@@ -80,10 +34,10 @@ pub(crate) async fn verify_exit_for_restore_with_client(
 ) -> Result<VerifiedExit, Box<ExitVerifyFailure>> {
 
     let lease_epoch = crate::exit_lease::current_lease_epoch();
-    let start = restore_snapshot(verifier, upstream_port).await?;
+    let start = capture_route(verifier, upstream_port, true).await?;
     let cfg = start.cfg;
     let backend = start.backend;
-    let bound_group = start.profile.mihomo_group.as_deref();
+    let bound_group = start.route.group.as_deref();
     let fail =
         |reason: &'static str, observed: Option<String>, exp: Option<String>, msg: String| {
             Err(Box::new(ExitVerifyFailure {
@@ -114,14 +68,11 @@ pub(crate) async fn verify_exit_for_restore_with_client(
     let settled_delay = upstream_port != 0 && matches!(previous_reason, Some("direct_mode" | "route_changed" | "binding_changed"));
     if settled_delay {
         tokio::time::sleep(Duration::from_millis(2250)).await;
-        let settled = restore_snapshot(verifier, upstream_port).await?;
+        let settled = capture_route(verifier, upstream_port, true).await?;
         if let Some(reason) = settled.control.as_ref().and_then(|s| check_mihomo_violation(s, bound_group, None)) {
             return fail(reason, None, Some(cfg.expected_ip), "代理策略尚未稳定，保持关闭".into());
         }
-        if settled.backend != backend || settled.listener != start.listener || settled.utun != start.utun
-            || settled.topology != start.topology || settled.cfg.expected_ip != cfg.expected_ip
-            || settled.cfg.proxy_port != upstream_port || settled.profile.id != start.profile.id
-        {
+        if settled.route != start.route {
             return fail("route_changed", None, Some(cfg.expected_ip), "出口配置尚未稳定，保持关闭".into());
         }
     }
@@ -149,7 +100,7 @@ pub(crate) async fn verify_exit_for_restore_with_client(
     // A proxy-mode canary is independent; in VPN mode it must be bound to
     // the same tunnel. A raw physical-interface probe is never a VPN fallback.
     let check_tun = verifier.trace_url_override.is_none();
-    let has_active_tun = !start.utun.is_empty();
+    let has_active_tun = !start.route.utun.is_empty();
     let expected_for_tun = cfg.expected_ip.clone();
     let direct = async {
         if !check_tun {
@@ -259,22 +210,11 @@ pub(crate) async fn verify_exit_for_restore_with_client(
     if let Err(api) = crate::service_route::verify_api(upstream_port, &cfg.expected_ip, verifier.trace_url_override.as_deref()).await {
         return fail(api.reason, api.observed_ip, Some(cfg.expected_ip), api.message);
     }
-    let end = restore_snapshot(verifier, upstream_port).await?;
+    let end = capture_route(verifier, upstream_port, true).await?;
     if let Some(reason) = end.control.as_ref().and_then(|s| check_mihomo_violation(s, bound_group, None)) {
         return fail(reason, None, Some(cfg.expected_ip), "核验期间代理策略不安全，保持关闭".into());
     }
-    if end.cfg.expected_ip != cfg.expected_ip
-        || end.cfg.proxy_port != upstream_port
-        || end.profile.id != start.profile.id
-        || end.profile.mihomo_group != start.profile.mihomo_group
-        || end.profile.mihomo_node != start.profile.mihomo_node
-        || end.backend.selected_node != backend.selected_node
-        || end.backend.mihomo_mode != backend.mihomo_mode
-        || end.listener != start.listener
-        || end.utun != start.utun
-        || end.topology != start.topology
-        || cfg.proxy_port != upstream_port
-    {
+    if end.route != start.route {
         return fail(
             "route_changed",
             Some(exit_ip),
@@ -283,7 +223,7 @@ pub(crate) async fn verify_exit_for_restore_with_client(
         );
     }
     Ok(VerifiedExit {
-        verified_utun: end.utun,
+        route: end.route,
         exit_ip,
         expected_ip: cfg.expected_ip,
         loc,
@@ -309,4 +249,30 @@ async fn unsafe_route(cfg: ShieldConfig, ctl: Option<Controller>) -> Option<&'st
 pub(crate) async fn block_service_probe(cfg: &ShieldConfig) -> bool {
     if !crate::aegis_install::is_real_home(cfg) { return false; }
     unsafe_route(cfg.clone(), None).await.is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn same_exit_does_not_permit_a_different_identity_or_policy() {
+        let route = VerifiedRoute {
+            expected_ip: "192.0.2.1".into(),
+            profile_id: "primary".into(),
+            store: "a".into(),
+            port: 7897,
+            ..Default::default()
+        };
+        assert_eq!(route.change_reason(&route), None);
+        for changed in [
+            VerifiedRoute { profile_id: "new".into(), ..route.clone() },
+            VerifiedRoute { store: "b".into(), ..route.clone() },
+            VerifiedRoute { node: Some("new".into()), ..route.clone() },
+            VerifiedRoute { group: Some("new".into()), ..route.clone() },
+            VerifiedRoute { mihomo: Some(MihomoBaseline { mode: "rule".into(), chain: vec![] }), ..route.clone() },
+        ] {
+            assert_eq!(route.change_reason(&changed), Some("route_changed"));
+        }
+    }
 }

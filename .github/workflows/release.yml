@@ -80,6 +80,9 @@ jobs:
             core
             mobile/core-ffi
 
+      - name: Check locked dependencies against RustSec
+        run: ./scripts/shield.sh audit
+
       - name: Optional Developer ID Signing & Notarization Setup
         env:
           CERT_B64: ${{ secrets.APPLE_DEV_CERT_B64 }}
@@ -134,24 +137,7 @@ jobs:
         run: ./scripts/build-release.sh
 
       - name: Smoke Test macOS Release Artifacts
-        run: |
-          set -euo pipefail
-          (cd dist && shasum -a 256 -c SHA256SUMS.txt)
-          SMOKE_DIR="$(mktemp -d "${RUNNER_TEMP}/macos-smoke.XXXXXX")"
-          trap 'rm -rf "${SMOKE_DIR}"' EXIT
-          ZIP_FILE="$(ls dist/Claude-Shield-v*-macOS-*.zip)"
-          ditto -x -k "${ZIP_FILE}" "${SMOKE_DIR}"
-          APP_BUNDLE="${SMOKE_DIR}/Claude Shield.app"
-          test -d "${APP_BUNDLE}"
-          test -d "${APP_BUNDLE}/Contents/Helpers/Aegis.app"
-          codesign --verify --deep --strict "${APP_BUNDLE}"
-          CORE="$APP_BUNDLE/Contents/MacOS/claude-shield-core"
-          EXPECTED_DIGEST="$(plutil -extract ShieldCoreSHA256 raw "$APP_BUNDLE/Contents/Info.plist")"
-          test "$EXPECTED_DIGEST" = "$(shasum -a 256 "$CORE" | awk '{print $1}')"
-          VER_OUT="$("${APP_BUNDLE}/Contents/MacOS/claude-shield-core" --version)"
-          echo "Packaged core version: ${VER_OUT}"
-          EXPECTED="${TAG#v}"
-          test "${VER_OUT}" = "claude-shield-core ${EXPECTED}"
+        run: ./scripts/verify-release.sh
 
       - name: Clean Up Ephemeral Signing Keychain
         if: always()
@@ -184,11 +170,23 @@ jobs:
           fi
           gh release upload "$TAG" "dist/Claude-Shield-$TAG-macOS-arm64.dmg" \
             "dist/Claude-Shield-$TAG-macOS-arm64.zip" dist/SHA256SUMS.txt --clobber
-          ASSETS="$(gh release view "${TAG}" --json assets --jq '.assets[] | select(.state == "uploaded" and .size > 0) | .name')"
-          echo "${ASSETS}"
-          for file in "Claude-Shield-${TAG}-macOS-arm64.dmg" "Claude-Shield-${TAG}-macOS-arm64.zip" SHA256SUMS.txt; do
-            grep -Fxq "${file}" <<< "${ASSETS}" || { echo "Missing ${file}" >&2; exit 1; }
-          done
+          gh release view "$TAG" --json assets > "$RUNNER_TEMP/assets.json"
+          python3 - "$TAG" "$RUNNER_TEMP/assets.json" <<'PYTHON'
+          import hashlib, json, sys
+          from pathlib import Path
+          tag, manifest = sys.argv[1:]
+          names = {f"Claude-Shield-{tag}-macOS-arm64.{ext}" for ext in ("dmg", "zip")} | {"SHA256SUMS.txt"}
+          assets = json.loads(Path(manifest).read_text())["assets"]
+          if len(assets) != len(names) or {item["name"] for item in assets} != names:
+              sys.exit("The release draft does not contain exactly the expected assets")
+          for item in assets:
+              path = Path("dist") / item["name"]
+              digest = "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+              if (item["state"] != "uploaded" or item["size"] != path.stat().st_size
+                      or item.get("digest") != digest):
+                  sys.exit(f"Remote size, state or digest mismatch for {path.name}")
+              print(f"Verified upload: {path.name}")
+          PYTHON
           latest="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)"
           python3 - "$TAG" "$latest" <<'PYTHON'
           import sys

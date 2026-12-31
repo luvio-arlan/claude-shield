@@ -281,7 +281,7 @@ struct ShieldPopoverView: View {
                                 HStack(spacing: 3.5) {
                                     Image(systemName: "bolt.fill")
                                         .font(.system(size: 11, weight: .semibold))
-                                    Text(vm.liveExit.manualCheckPending ? "核验中…" : "立即核验")
+                                    Text(vm.manualVerificationTitle)
                                         .font(ShieldType.captionSemibold)
                                 }
                                 .foregroundColor(accentColor)

@@ -198,7 +198,7 @@ impl ShieldConfig {
         }
     }
 
-    /// Claude OAuth links open in Aegis (default) instead of only being copied.
+    /// The legacy opt-out marker disables handoff. macOS does not copy blocked links.
     pub fn oauth_takeover(&self) -> bool {
         self.oauth_browser_mode != "clipboard"
     }

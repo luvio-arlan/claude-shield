@@ -21,8 +21,8 @@ struct PurifyClarityGauge: View {
         switch grade {
         case "clean": return "澄明无尘"
         case "light": return "轻度痕迹"
-        case "elevated": return "建议净尘"
-        default: return "强关联风险"
+        case "elevated": return "存在缓存"
+        default: return "发现会话"
         }
     }
 
@@ -118,7 +118,7 @@ private struct PurifyCategoryTile: View {
                         .font(ShieldType.body2Semibold)
                         .foregroundColor(palette.inkPrimary)
                         .lineLimit(1)
-                    Text(itemCount == 0 ? "洁净无痕" : "检出 \(itemCount) 项\(category.bytes > 0 ? " · \(SpacePurifyState.formatBytes(category.bytes))" : "")")
+                    Text(itemCount == 0 ? "未检出" : "检出 \(itemCount) 项\(category.bytes > 0 ? " · \(SpacePurifyState.formatBytes(category.bytes))" : "")")
                         .font(ShieldType.caption2Medium)
                         .foregroundColor(itemCount == 0 ? palette.safeGreen : toneColor)
                 }
@@ -159,12 +159,12 @@ struct PurifyPreserveOptionsBar: View {
                         Text("无损保留我的终端工程资产")
                             .font(ShieldType.body2Semibold)
                             .foregroundColor(palette.inkPrimary)
-                        ShieldTitleBadge(text: "不含账号指纹", tone: .good, dot: false, palette: palette)
+                        ShieldTitleBadge(text: "可选保留", tone: .good, dot: false, palette: palette)
                     }
                     Text(
                         preservableAssets.isEmpty
                             ? "若存在 CLAUDE.md、skills/、commands/ 或 agents/，将自动无损保全"
-                            : "已识别：\(preservableAssets.joined(separator: "、"))，净尘后字节级完整还原"
+                            : "已识别：\(preservableAssets.joined(separator: "、"))，重置时尝试保留，请先备份"
                     )
                     .font(ShieldType.captionRegular)
                     .foregroundColor(palette.labelColor)
@@ -190,8 +190,8 @@ struct PurifyPreserveOptionsBar: View {
                         .foregroundColor(palette.inkPrimary)
                     Text(
                         bookmarkCount > 0
-                            ? "彻底销毁旧 Cookie、登录态与浏览历史，保留 \(bookmarkCount) 条本地书签"
-                            : "彻底销毁旧 Cookie、登录态与浏览历史，仅保留搜索引擎偏好"
+                            ? "重置 Cookie、登录状态与浏览历史，保留 \(bookmarkCount) 条本地书签"
+                            : "重置 Cookie、登录状态与浏览历史，仅保留搜索引擎偏好"
                     )
                     .font(ShieldType.captionRegular)
                     .foregroundColor(palette.labelColor)
@@ -223,7 +223,7 @@ struct PurifyEnvWarningsCard: View {
                     .font(ShieldType.captionSemibold)
                     .foregroundColor(palette.inkPrimary)
             }
-            Text("为避免误改你的个人终端配置，Claude Shield 不自动编辑以下文件；启用新号前请手动移除或注释对应行：")
+            Text("下列终端变量可能影响配置。这里只列文件名、变量名和行号，需要时请手动检查。")
                 .font(ShieldType.captionRegular)
                 .foregroundColor(palette.labelColor)
                 .fixedSize(horizontal: false, vertical: true)
@@ -382,19 +382,19 @@ struct PurifyChoreographyCard: View {
     }
 
     private var headerTitle: String {
-        if purify.isExecuting { return "小 C 正在为你拂去旧号痕迹…" }
-        if verifiedClean { return "本机空间已澄明如初" }
-        return "净尘已执行，请核对未清项"
+        if purify.isExecuting { return "正在清理本地会话和缓存…" }
+        if verifiedClean { return "本地清理已复查" }
+        return "请核对未完成的清理项目"
     }
 
     private var headerSubtitle: String {
         if purify.isExecuting {
-            return "按安全顺序断流、退场、清缓存并换发全新 Aegis 容器，全程零误删代码与工程资产"
+            return "将暂停相关连接、退出应用、清理缓存并更换 Aegis 容器。"
         }
         if let rep = purify.executionReport {
             if rep.verified_clean {
                 let freed = rep.freed_bytes > 0 ? "预计释放 \(SpacePurifyState.formatBytes(rep.freed_bytes)) · " : ""
-                return "\(freed)全新容器 \(rep.shortNewStoreID) 已就绪，现在可以安心进入下一步"
+                return "\(freed)全新容器 \(rep.shortNewStoreID) 已创建，请核对下方结果"
             }
             return rep.summary
         }
@@ -449,115 +449,39 @@ struct PurifyChoreographyCard: View {
     }
 }
 
-/// Honest 5-item external & new-account risk checklist before registering / logging into a new Claude account.
-struct PurifyHonestChecklist: View {
+/// Report only the local checks that the core actually performed.
+struct ResetSummary: View {
     let localVerifiedClean: Bool
     let newExitIP: String?
-    @Binding var checkedNewIP: Bool
-    @Binding var checkedPayment: Bool
-    @Binding var checkedPhoneEmail: Bool
-    @Binding var checkedWarmupPace: Bool
     let palette: ShieldPalette
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 7) {
-                Image(systemName: "checklist")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(palette.titaniumAccent)
-                Text("启用新账号前，最后确认这 5 件事")
-                    .font(ShieldType.body2Semibold)
+        VStack(alignment: .leading, spacing: 9) {
+            ShieldStatusLine(
+                tone: localVerifiedClean ? .good : .warn,
+                text: localVerifiedClean ? "受检范围内的本地清理已复查" : "部分项目未通过复查，请查看清理记录",
+                palette: palette
+            )
+            if let newExitIP, !newExitIP.isEmpty {
+                Text("配置的出口为 \(newExitIP)，实时核验结果请查看防护概览。")
+                    .font(ShieldType.body2Regular)
                     .foregroundColor(palette.inkPrimary)
-                Spacer()
-                Text("诚实边界提醒")
-                    .font(ShieldType.caption2Medium)
-                    .foregroundColor(palette.subtleLabelColor)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-
-            Text("Claude Shield 已帮你清净本机缓存、历史容器与设备标识；但服务端对出口、支付、账号信息与新号首周强度的风控需要你把关：")
+            Text("重置仅处理本地数据，无法更改出口 IP、付款卡、手机号、邮箱或服务端记录。桌面应用仍可能发送设备信息，重置后 72 小时内用量提醒会更频繁。")
                 .font(ShieldType.captionRegular)
                 .foregroundColor(palette.labelColor)
                 .fixedSize(horizontal: false, vertical: true)
-
-            VStack(spacing: 6) {
-                staticCheckRow(
-                    checked: localVerifiedClean,
-                    title: "本机痕迹已净零，Aegis 已启用全新独立容器",
-                    detail: localVerifiedClean ? "已完成 Claude-3p、终端缓存目录、桌面设备标识与容器复检" : "请先处理上方提示的未清项"
-                )
-                interactiveCheckRow(
-                    isOn: $checkedNewIP,
-                    title: "绝不复用旧号出口 IP 或同 /24 网段",
-                    detail: newExitIP.map { "已绑定全新出口 \($0)（建议确保纯净度 A/S 级，避开托管或广播段）" }
-                        ?? "建议选用全新的独立网络出口，避免与近期已重置的工作区共用同一 IP"
-                )
-                interactiveCheckRow(
-                    isOn: $checkedPayment,
-                    title: "确认工作区付款卡与账号资料符合平台规范",
-                    detail: "请独立核对付款卡、账单地区与账号凭据，本工具仅处理本机网络与运行环境"
-                )
-                interactiveCheckRow(
-                    isOn: $checkedPhoneEmail,
-                    title: "准备未注册过的纯净手机号与全新邮箱",
-                    detail: "避免复用旧号、廉价虚拟接码、+1 别名或旧 Google 账号登录"
-                )
-                interactiveCheckRow(
-                    isOn: $checkedWarmupPace,
-                    title: "新环境前 72 小时建议平稳使用，优先用 Aegis 隔离浏览器",
-                    detail: "前 3 天先轻量对话与小步编辑，避免首小时高频突发调用和连续自动压缩；桌面端会同步本机设备信息，建议环境稳定后再启用（用法自查已自动收紧 72 小时频次提醒）"
-                )
-            }
         }
         .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: ShieldRadius.subcard, style: .continuous).fill(palette.recessedTray))
         .overlay(RoundedRectangle(cornerRadius: ShieldRadius.subcard, style: .continuous).strokeBorder(palette.cardBorder, lineWidth: 0.8))
     }
-
-    private func staticCheckRow(checked: Bool, title: String, detail: String) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: checked ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundColor(checked ? palette.safeGreen : palette.warnAmber)
-                .padding(.top, 1.5)
-            VStack(alignment: .leading, spacing: 1.5) {
-                Text(title).font(ShieldType.captionSemibold).foregroundColor(palette.inkPrimary)
-                Text(detail).font(ShieldType.captionRegular).foregroundColor(palette.labelColor)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(palette.cardSurface))
-    }
-
-    private func interactiveCheckRow(isOn: Binding<Bool>, title: String, detail: String) -> some View {
-        Button {
-            withAnimation(ShieldMotion.hoverEase) { isOn.wrappedValue.toggle() }
-        } label: {
-            HStack(alignment: .top, spacing: 10) {
-                Image(systemName: isOn.wrappedValue ? "checkmark.square.fill" : "square")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(isOn.wrappedValue ? palette.safeGreen : palette.subtleLabelColor)
-                    .padding(.top, 1.5)
-                VStack(alignment: .leading, spacing: 1.5) {
-                    Text(title).font(ShieldType.captionSemibold).foregroundColor(palette.inkPrimary)
-                    Text(detail).font(ShieldType.captionRegular).foregroundColor(palette.labelColor)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(palette.cardSurface))
-            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-        }
-        .buttonStyle(ShieldTonalPressStyle())
-    }
 }
 
-// MARK: - Pre-Execute Confirmation ("这是给换新号准备的")
+// MARK: - Destructive reset confirmation
 
-/// Shown before every purify execution: purify wipes all sign-ins of the space, so a healthy
-/// account should not run it. The safe choice is the primary action; Esc cancels.
 struct PurifyConfirmDialog: View {
     var spaceName: String? = nil
     let palette: ShieldPalette
@@ -567,13 +491,10 @@ struct PurifyConfirmDialog: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var appeared = LocalState(false)
 
-    private func close(then action: @escaping () -> Void) {
+    private func close(then action: () -> Void) {
+        guard appeared.value else { return }
         appeared.value = false
-        if reduceMotion { action(); return }
-        Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 170_000_000)
-            action()
-        }
+        action()
     }
 
     var body: some View {
@@ -594,25 +515,25 @@ struct PurifyConfirmDialog: View {
 
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text("这是给换新号准备的")
+                            Text("确认重置本地环境？")
                                 .font(ShieldType.title3)
                                 .foregroundColor(palette.inkPrimary)
                             ShieldTitleBadge(text: "无法撤销", tone: .warn, dot: false, palette: palette)
                         }
-                        Text("仅在旧号被封、准备彻底换新号时使用")
+                        Text("请先保存工作并备份需要保留的配置。")
                             .font(ShieldType.captionRegular)
                             .foregroundColor(palette.labelColor)
                     }
                 }
 
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("执行后会一次性清空\(spaceName.map { "「\($0)」空间" } ?? "本机")的全部登录状态和本地会话：")
+                    Text("将清理\(spaceName.map { "「\($0)」" } ?? "此空间")的本地会话、凭据和缓存。")
                         .font(ShieldType.body2Medium)
                         .foregroundColor(palette.inkPrimary)
                         .fixedSize(horizontal: false, vertical: true)
-                    consequenceRow(icon: "globe", text: "网页端 Claude 需要重新登录")
-                    consequenceRow(icon: "macwindow", text: "桌面端 Claude 需要重新登录")
-                    consequenceRow(icon: "terminal", text: "终端 Claude Code 需要重新登录")
+                    consequenceRow(icon: "globe", text: "Aegis 将更换浏览器容器，清除历史和 Cookie")
+                    consequenceRow(icon: "macwindow", text: "桌面版可能退出，下次使用时需重新登录")
+                    consequenceRow(icon: "terminal", text: "Claude Code 的终端任务可能中断，需重新授权")
                 }
                 .padding(14)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -624,18 +545,18 @@ struct PurifyConfirmDialog: View {
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundColor(palette.warnAmber)
                         .padding(.top, 2)
-                    Text("账号正常在用时请不要执行。长期积累的登录信任会被清零，每个端都要按新设备重新登录，反而更容易触发额外验证和风控。")
+                    Text("未选择保留的本地书签和终端配置也会被删除。日常使用无需重置，若想返回检查保留项，请点「取消」。")
                         .font(ShieldType.captionRegular)
                         .foregroundColor(palette.labelColor)
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
                 HStack(spacing: 10) {
-                    ShieldSecondaryButton(title: "旧号已封，继续净尘", tone: .danger, height: 34, palette: palette) {
+                    ShieldSecondaryButton(title: "确认重置", tone: .danger, height: 34, palette: palette) {
                         close(then: onConfirm)
                     }
                     Spacer(minLength: 8)
-                    ShieldPrimaryButton(title: "账号正常，不清理", icon: "checkmark", height: 34, palette: palette) {
+                    ShieldPrimaryButton(title: "取消", icon: "checkmark", height: 34, palette: palette) {
                         close(then: onCancel)
                     }
                     .keyboardShortcut(.cancelAction)

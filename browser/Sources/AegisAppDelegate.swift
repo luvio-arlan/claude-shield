@@ -15,6 +15,7 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
     private var purgeDrained = false
     private var sessionRestoreStarted = false
     private var sessionRestored = false
+    private var sessionOwner: AegisIdentityModel?
     private var inboxReady = false
     private var inboxDrainInFlight = false
     private var inboxDrainPending = false
@@ -85,7 +86,8 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
                 if launchPrivate {
                     if !self.inboxReady {
                         self.inboxReady = true
-                        self.openInboxURLs()
+                        // @Published sends the new runtime before the property changes.
+                        Task { @MainActor in self.openInboxURLs() }
                     }
                 } else if !self.sessionRestoreStarted {
                     self.beginNormalSessionRestore(profileID: rt.identity.profile_id)
@@ -120,9 +122,14 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func restoreProfileSession(profileID: String) async {
+        guard let owner = guardian.runtime?.identity, owner.profile_id == profileID else { return }
         let restored = await Task.detached(priority: .userInitiated) {
             AegisSession.load(profileID: profileID)
         }.value
+        guard let restored, !guardian.isProfileChanged, guardian.runtime?.configured == true,
+              guardian.runtime?.identity.profile_id == owner.profile_id,
+              guardian.runtime?.identity.store_uuid == owner.store_uuid else { return }
+        sessionOwner = owner
         guard !restored.isEmpty else { return }
         let normalControllers = controllers.filter { !$0.model.isPrivate }
         if normalControllers.count == 1,
@@ -241,11 +248,14 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
             inboxDrainPending = true
             return
         }
+        guard guardian.runtime?.configured == true, let identity = guardian.runtime?.identity else { return }
         inboxDrainInFlight = true
         Task.detached(priority: .utility) {
-            let urls = AegisCore.drainInbox().filter { !AegisTab.isPrivateOrLoopbackHost($0.host ?? "") }
+            let urls = AegisCore.drainInbox(for: identity).filter { !AegisTab.isPrivateOrLoopbackHost($0.host ?? "") }
             await MainActor.run {
-                if !urls.isEmpty {
+                if !urls.isEmpty, !self.guardian.isProfileChanged,
+                   self.guardian.runtime?.identity.profile_id == identity.profile_id,
+                   self.guardian.runtime?.identity.store_uuid == identity.store_uuid {
                     // Never route Shield / CLI OAuth inbox links into an ephemeral private window.
                     let preferredNormal = (self.currentController?.model.isPrivate == false ? self.currentController : nil)
                         ?? self.controllers.last(where: { !$0.model.isPrivate })
@@ -278,7 +288,7 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
         let dir = AegisCore.inboxDirectory
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true,
                                                  attributes: [.posixPermissions: 0o700])
-        let fd = open(dir.path, O_EVTONLY)
+        let fd = open(dir.path, O_EVTONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else { return }
         let source = DispatchSource.makeFileSystemObjectSource(
             fileDescriptor: fd,
@@ -334,8 +344,9 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
         sessionSaveTask = nil
         let normalControllers = controllers.filter { !$0.model.isPrivate }
         guard !AegisSmokeTest.isActive, sessionRestored, !normalControllers.isEmpty,
-              let pid = guardian.identity?.profile_id else { return }
-        AegisSession.save(normalControllers.map { $0.model.sessionURLs }, profileID: pid, sync: sync)
+              let owner = sessionOwner, owner.profile_id == guardian.identity?.profile_id,
+              owner.store_uuid == guardian.identity?.store_uuid else { return }
+        AegisSession.save(normalControllers.map { $0.model.sessionURLs }, profileID: owner.profile_id, sync: sync)
     }
 
     // MARK: Menu actions (forwarded to the key window)

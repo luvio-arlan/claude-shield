@@ -346,7 +346,17 @@ mod macos {
         if client_port == 0 || server_port == 0 {
             return None;
         }
-        if let Some(pid) = crate::pcb_watch::lookup_tcp_client_via_pcblist_n(client_port, server_port) {
+        // During reconnect bursts the same client often retries. A PID is only a
+        // hint: confirm both live socket ports before reusing it for attribution.
+        static LAST_CLIENT: AtomicI32 = AtomicI32::new(0);
+        let cached = LAST_CLIENT.load(Ordering::Relaxed);
+        let resolved = if cached > 1 && owns_tcp_pair(cached, client_port, server_port) {
+            Some(cached as u32)
+        } else {
+            crate::pcb_watch::lookup_tcp_client_via_pcblist_n(client_port, server_port)
+        };
+        if let Some(pid) = resolved {
+            LAST_CLIENT.store(pid as i32, Ordering::Relaxed);
             return Some(SourceProcessInfo {
                 pid,
                 process: process_basename(pid as i32),
@@ -355,6 +365,7 @@ mod macos {
         }
         scan_tcp_sockets(|pid, lport, fport, _state, _socket_id| {
             if lport == client_port && fport == server_port {
+                LAST_CLIENT.store(pid, Ordering::Relaxed);
                 Some(SourceProcessInfo {
                     pid: pid as u32,
                     process: process_basename(pid),
@@ -751,6 +762,8 @@ mod tests {
         let src = lookup_tcp_client_process(peer.port(), port, Some(peer)).expect("client pid");
         assert_eq!(src.pid, std::process::id());
         assert!(!src.process.is_empty());
+        assert_eq!(lookup_tcp_client_process(peer.port(), port, Some(peer)), Some(src));
+        assert!(!owns_tcp_pair(std::process::id() as i32, peer.port(), peer.port()));
         drop(srv);
         drop(cli);
     }

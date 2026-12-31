@@ -9,12 +9,7 @@ extension ShieldPopoverView {
                 spaceTray
                 Divider().padding(.top, 10)
                 compactApplications
-                ShieldPrimaryButton(
-                    title: vm.isCheckingLaunch ? "检测中…" : (vm.snapshot.desktopRunning ? "切回 Claude" : "启动 Claude"),
-                    icon: vm.snapshot.desktopRunning ? "macwindow.on.rectangle" : "play.fill",
-                    isLoading: vm.isCheckingLaunch, isEnabled: true, fullWidth: true,
-                    height: 40, palette: palette
-                ) { vm.launchClaudeSafe() }
+                compactPrimaryAction
                 Divider().padding(.top, 11)
                 compactActions
             }
@@ -35,9 +30,49 @@ extension ShieldPopoverView {
         }
     }
 
+    @ViewBuilder private var compactPrimaryAction: some View {
+        if vm.snapshot.unprotectedProcessName != nil {
+            ShieldPrimaryButton(title: "查看处理方法", icon: "exclamationmark.shield",
+                                fullWidth: true, height: 40, palette: palette) {
+                vm.openDashboard(section: .radar, isFirstRun: false)
+            }
+        } else if vm.canManualVerifyGate {
+            ShieldPrimaryButton(title: vm.manualVerificationTitle,
+                                icon: "arrow.triangle.2.circlepath", isLoading: vm.liveExit.manualCheckPending,
+                                isEnabled: !vm.liveExit.adoptPending, fullWidth: true, height: 40, palette: palette) {
+                vm.verifyAndReopenGateNow()
+            }
+        } else if !vm.exitReady && !vm.snapshot.desktopRunning {
+            ShieldPrimaryButton(title: "查看线路状态", icon: "network", fullWidth: true,
+                                height: 40, palette: palette) {
+                vm.openDashboard(section: .radar, isFirstRun: false)
+            }
+        } else {
+            ShieldPrimaryButton(
+                title: vm.isCheckingLaunch ? "检测中…" : (vm.snapshot.desktopRunning ? "切回 Claude" : "启动 Claude"),
+                icon: vm.snapshot.desktopRunning ? "macwindow.on.rectangle" : "play.fill",
+                isLoading: vm.isCheckingLaunch, isEnabled: true, fullWidth: true,
+                height: 40, palette: palette
+            ) { vm.launchClaudeSafe() }
+        }
+    }
+
+    private func compactHint(scene: CityScene) -> (String, String) {
+        if let name = vm.snapshot.unprotectedProcessName { return ("exclamationmark.circle.fill", name + " 未受保护") }
+        if vm.gateStatus?.mode == "paused" {
+            return ("pause.circle.fill", vm.canManualVerifyGate ? "核验出口后可恢复连接" : "等待当前操作完成")
+        }
+        if vm.canManualVerifyGate { return ("lock.fill", "通过核验后才能恢复连接") }
+        if !vm.hasCurrentRoute { return ("network", "等待当前线路核验") }
+        if vm.pfStatus?.needsReactivation == true { return ("exclamationmark.triangle", "请重新激活系统防火墙") }
+        return ("mappin.and.ellipse", vm.freshPurity?.city == nil
+            ? (vm.snapshot.claude_edge.locationLabel ?? "出口位置待核验") : scene.title)
+    }
+
     private var compactHero: some View {
         let status = vm.statusPresentation
         let scene = CityScene.resolve(vm.freshPurity?.city)
+        let hint = compactHint(scene: scene)
         let heroPalette = ShieldPalette(isDark: false)
         let color = status.accentColor(in: heroPalette)
         let title = status.tone == .good ? "防护正常" : (status.title.contains("冷却") ? "冷却中" : status.title)
@@ -60,11 +95,11 @@ extension ShieldPopoverView {
                         .foregroundColor(heroPalette.inkPrimary)
                         .lineLimit(1).minimumScaleFactor(0.7)
                     HStack(spacing: 5) {
-                        Image(systemName: "mappin.and.ellipse").foregroundColor(color)
-                        Text(scene.title)
+                        Image(systemName: hint.0).foregroundColor(color)
+                        Text(hint.1).minimumScaleFactor(0.88)
                     }
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(heroPalette.labelColor).lineLimit(1)
+                    .foregroundColor(heroPalette.inkPrimary.opacity(0.8)).lineLimit(1)
                 }
                 Spacer(minLength: 0)
             }
@@ -109,7 +144,7 @@ extension ShieldPopoverView {
         } label: {
             Image(systemName: "ellipsis")
         }
-        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 32, height: 24).contentShape(Capsule())
         .accessibilityLabel("更多操作")
     }
 

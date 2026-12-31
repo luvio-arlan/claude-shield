@@ -252,6 +252,40 @@ pub fn check_verified_exit_lease(cfg: &ShieldConfig) -> Option<(Option<String>, 
     Some((lease.loc, lease.colo))
 }
 
+/// A verified route for optional third-party requests through the local gate.
+/// A new daemon or a cut followed by a reopen is a different route.
+#[derive(PartialEq, Eq)]
+pub(crate) struct VerifiedGateRoute {
+    pub profile: crate::profiles::IdentityProfile,
+    pub country: Option<String>,
+    pub port: u16,
+    daemon_pid: u32,
+    cut_revision: u64,
+}
+
+impl VerifiedGateRoute {
+    pub(crate) fn is_current(&self, cfg: &ShieldConfig) -> bool {
+        verified_gate_route(cfg).as_ref() == Some(self)
+    }
+}
+
+pub(crate) fn verified_gate_route(cfg: &ShieldConfig) -> Option<VerifiedGateRoute> {
+    let current = ShieldConfig::from_home(cfg.home_dir.clone());
+    if !current.gate_enabled || !cfg.gate_enabled || current.expected_ip != cfg.expected_ip
+        || current.proxy_port != cfg.proxy_port || current.gate_port != cfg.gate_port
+        || !current.expected_ip.parse().is_ok_and(crate::fs_atomic::is_public_global_ip) { return None; }
+    let profile = crate::profiles::strict_active_profile(&current).ok()?;
+    let gate = crate::gate_ipc::query_gate_status_brief(&current);
+    let port = gate.desktop_launch_port(&current).ok()?;
+    if gate.upstream_failing || current.gate_port != port { return None; }
+    let (country, _) = check_verified_exit_lease(&current)?;
+    Some(VerifiedGateRoute {
+        profile, country, port,
+        daemon_pid: gate.daemon_pid.filter(|p| *p > 0)?,
+        cut_revision: gate.cut_revision?,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -268,6 +302,51 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("mkdir");
         crate::TestTempPath(dir)
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn optional_queries_reject_a_reopened_or_restarted_gate_even_on_the_same_ip() {
+        use crate::gate_ipc::{GateControlResponse, ProxyGateStatus};
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+        use std::time::{Duration, Instant};
+
+        let home = crate::TestTempPath(std::env::temp_dir().join(format!("cs-g{}", std::process::id())));
+        let dir = home.join(".config/claude-guard");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("expected_ip"), "1.1.1.1").unwrap();
+        let cfg = ShieldConfig::from_home(home.to_path_buf());
+        record_verified_exit_lease(&cfg, Some("US"), None);
+        let mut status = ProxyGateStatus::stopped(&cfg);
+        status.running = true;
+        status.mode = "open".into();
+        status.core_version = Some(env!("CARGO_PKG_VERSION").into());
+        let socket = UnixListener::bind(cfg.gate_socket_path()).unwrap();
+        socket.set_nonblocking(true).unwrap();
+        let server = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            for (pid, cut) in [(42, 1), (42, 1), (42, 2), (43, 1)] {
+                let (mut stream, _) = loop {
+                    if let Ok(pair) = socket.accept() { break pair; }
+                    assert!(Instant::now() < deadline);
+                    std::thread::sleep(Duration::from_millis(2));
+                };
+                stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                assert!(line.contains("status_brief"));
+                status.daemon_pid = Some(pid);
+                status.cut_revision = Some(cut);
+                let reply = GateControlResponse { ok: true, error: None, status: status.clone() };
+                writeln!(stream, "{}", serde_json::to_string(&reply).unwrap()).unwrap();
+            }
+        });
+        let route = verified_gate_route(&cfg).unwrap();
+        assert!(route.is_current(&cfg));
+        assert!(!route.is_current(&cfg));
+        assert!(!route.is_current(&cfg));
+        server.join().unwrap();
     }
 
     #[test]

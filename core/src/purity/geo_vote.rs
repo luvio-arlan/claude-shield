@@ -120,23 +120,11 @@ impl GeoVoteOutcome {
         })
     }
 
-    pub(crate) fn log_diagnostics(&self, ip: &str) {
-        if self.degraded {
+    pub(crate) fn log_diagnostics(&self) {
+        if self.degraded || !self.outliers.is_empty() {
             eprintln!(
-                "[claude-shield][geo-vote] degraded ip={} primary_sources={} (<2) voted={}/{}/{}",
-                ip, self.primary_sources, self.country_code, self.city,
-                self.ip_timezone.as_deref().unwrap_or("unknown")
-            );
-        }
-        if !self.outliers.is_empty() {
-            let excluded = self.outliers.iter().map(|o| format!(
-                "{}({}/{})", o.provider.label(),
-                o.country_code.as_deref().unwrap_or("-"), o.timezone.as_deref().unwrap_or("-")
-            )).collect::<Vec<_>>().join(", ");
-            eprintln!(
-                "[claude-shield][geo-vote] ip={} voted={}/{}/{} (sources={}) excluded_outliers=[{}]",
-                ip, self.country_code, self.city, self.ip_timezone.as_deref().unwrap_or("unknown"),
-                self.primary_sources, excluded
+                "[claude-shield][geo-vote] sources={} outliers={} degraded={}",
+                self.primary_sources, self.outliers.len(), self.degraded
             );
         }
     }
@@ -673,19 +661,10 @@ pub(crate) async fn fetch_ipinfo_with_fallback(client: &Client, ip: &str) -> Opt
     fetch_json_with_breaker(client, &json_url, Some("ipinfo_json")).await
 }
 
-async fn fetch_across_clients(clients: &[&Client], url: &str, provider: &'static str) -> Option<Value> {
-    for client in clients {
-        if let Some(v) = fetch_json_with_breaker(client, url, Some(provider)).await {
-            return Some(v);
-        }
-    }
-    None
-}
-
 /// Concurrent 4-source HTTPS-only GeoIP lookup + voting for `detect::lookup_ip_geo` and
 /// `space_exit::probe_exit` (never sends exit metadata over plaintext HTTP).
 pub(crate) async fn fetch_and_vote_https_geo(
-    clients: &[&Client],
+    client: &Client,
     ip: &str,
     trace_loc: Option<&str>,
     claude_colo: Option<&str>,
@@ -695,10 +674,10 @@ pub(crate) async fn fetch_and_vote_https_geo(
     let ipapi_is_url = format!("https://api.ipapi.is/?q={}", ip);
     let ipquery_url = format!("https://api.ipquery.io/{}", ip);
     let (raw_info, raw_who, raw_api_is, raw_query) = tokio::join!(
-        fetch_across_clients(clients, &ipinfo_url, "ipinfo_json"),
-        fetch_across_clients(clients, &ipwho_url, "ipwho"),
-        fetch_across_clients(clients, &ipapi_is_url, "ipapi_is"),
-        fetch_across_clients(clients, &ipquery_url, "ipquery"),
+        fetch_json_with_breaker(client, &ipinfo_url, Some("ipinfo_json")),
+        fetch_json_with_breaker(client, &ipwho_url, Some("ipwho")),
+        fetch_json_with_breaker(client, &ipapi_is_url, Some("ipapi_is")),
+        fetch_json_with_breaker(client, &ipquery_url, Some("ipquery")),
     );
     let mut primary = Vec::with_capacity(4);
     if let Some(s) = raw_info.as_ref().and_then(parse_ipinfo) { primary.push(s); }
@@ -706,7 +685,7 @@ pub(crate) async fn fetch_and_vote_https_geo(
     if let Some(s) = raw_api_is.as_ref().and_then(parse_ipapi_is) { primary.push(s); }
     if let Some(s) = raw_query.as_ref().and_then(parse_ipquery) { primary.push(s); }
     let outcome = vote_geo(&primary, &[], trace_loc, claude_colo);
-    outcome.log_diagnostics(ip);
+    outcome.log_diagnostics();
     outcome
 }
 

@@ -176,7 +176,7 @@ extension ShieldDashboardView {
                     ) {
                         openSpacePurify(prof)
                     }
-                    .help("清空当前空间的旧账号本地痕迹与浏览器容器，为启用新号做准备")
+                    .help("先检查此空间的会话和缓存。确认清理后需重新登录。")
 
                     ShieldSecondaryButton(
                         title: "编辑",

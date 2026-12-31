@@ -36,3 +36,11 @@ enum ApplicationProtection: Equatable {
         return app.running ? .protecting : .ready
     }
 }
+
+extension TelemetrySnapshot {
+    var unprotectedProcessName: String? {
+        if desktopUnprotected && hasUnprotectedCLI { return "桌面版和 Claude Code" }
+        if desktopUnprotected { return "Claude 桌面版" }
+        return hasUnprotectedCLI ? "Claude Code" : nil
+    }
+}

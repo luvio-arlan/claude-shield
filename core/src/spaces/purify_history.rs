@@ -146,13 +146,13 @@ pub fn check_burned_exit_at(store: &BurnedExitStore, ip: &str, now: i64) -> Opti
     }) {
         let detail = if rec.burned_at > 0 {
             format!(
-                "出口 {} {}曾用于工作区环境重置。为保持工作区出口独立，请避免短期内复用同一出口并更换其他干净节点",
+                "出口 {} {}曾用于工作区环境重置。当前空间暂时不能重新绑定该出口。",
                 clean,
                 format_ago(now.saturating_sub(rec.burned_at))
             )
         } else {
             format!(
-                "出口 {} 曾用于净尘换新（历史记录）。请避免在旧号使用过的同一 IP 上重开新号，改用全新出口节点",
+                "历史重置记录包含出口 {}，当前空间暂时不能重新绑定该出口。",
                 clean
             )
         };
@@ -179,7 +179,7 @@ pub fn check_burned_exit_at(store: &BurnedExitStore, ip: &str, now: i64) -> Opti
         kind: "subnet24",
         matched_ip: rec.ip.clone(),
         detail: format!(
-            "出口 {} 与{}净尘的旧出口 {} 同属 {}.0/24 网段。商业代理同网段存在连带追踪风险，建议改用不同机房或 ISP 的干净节点",
+            "出口 {} 与{}重置前的出口 {} 同属 {}.0/24 网段。请核对空间的网络隔离设置。",
             clean, when, rec.ip, target_subnet
         ),
     })

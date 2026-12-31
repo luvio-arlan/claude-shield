@@ -385,10 +385,7 @@ final class AegisDownloads: NSObject, ObservableObject, WKDownloadDelegate {
         guard !model.isPrivate, !privateDownloadIDs.contains(item.id),
               items.contains(where: { $0.id == item.id }),
               AegisGuard.active?.isReady == true, AegisEngine.shared.isConfigured,
-              let raw = item.sourceURL, let url = URL(string: raw),
-              url.user == nil, url.password == nil,
-              let host = url.host, !AegisTab.isPrivateOrLoopbackHost(host),
-              let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return }
+              let raw = item.sourceURL, let url = URL(string: raw), AegisTab.canAutoSave(url) else { return }
         let driver = model.selected?.webView ?? retryWebView ?? {
             let v = WKWebView(frame: .zero, configuration: AegisEngine.shared.makeConfiguration())
             retryWebView = v
@@ -399,8 +396,12 @@ final class AegisDownloads: NSObject, ObservableObject, WKDownloadDelegate {
         }
     }
 
-    func visibleItems(isPrivate: Bool) -> [AegisDownloadRecord] { items.filter { privateDownloadIDs.contains($0.id) == isPrivate } }
-    func activeCount(isPrivate: Bool = false) -> Int { visibleItems(isPrivate: isPrivate).filter(\.isActive).count }
+    func visibleItems(for model: AegisWindowModel) -> [AegisDownloadRecord] {
+        let viewer = model.isPrivate ? ObjectIdentifier(model) : nil
+        return items.filter { $0.isVisible(privateRecord: privateDownloadIDs.contains($0.id),
+                                            owner: privateHostIDs[$0.id], privateViewer: viewer) }
+    }
+    func activeCount(for model: AegisWindowModel) -> Int { visibleItems(for: model).filter(\.isActive).count }
     func cancelDownloads(for host: AegisTabHost) {
         let targetID = ObjectIdentifier(host)
         for key in hosts.compactMap({ k, wh in wh.value.map(ObjectIdentifier.init) == targetID ? k : nil }) {
@@ -419,54 +420,53 @@ final class AegisDownloads: NSObject, ObservableObject, WKDownloadDelegate {
         for id in Array(activeDownloads.keys) { cancel(id: id) }
         for (key, dl) in Array(pendingDownloads) { dl.cancel { _ in }; cleanupDownload(id: nil, key: key) }
     }
-    func aggregateProgress(isPrivate: Bool = false) -> Double? {
-        let active = visibleItems(isPrivate: isPrivate).filter(\.isActive)
+    func aggregateProgress(for model: AegisWindowModel) -> Double? {
+        let active = visibleItems(for: model).filter(\.isActive)
         guard !active.isEmpty else { return nil }
         let known = active.filter { $0.totalBytes > 0 }
         guard !known.isEmpty else { return -1 }
-        let received = known.reduce(Int64(0)) { $0 + max(0, $1.receivedBytes) }
-        let total = known.reduce(Int64(0)) { $0 + max(1, $1.totalBytes) }
-        return min(1.0, max(0.02, Double(received) / Double(total)))
+        let received = known.reduce(0.0) { $0 + Double(max(0, $1.receivedBytes)) }
+        let total = known.reduce(0.0) { $0 + Double(max(1, $1.totalBytes)) }
+        return min(1.0, max(0.02, received / total))
     }
     private func fileURL(for pid: String) -> URL {
-        let safe = pid.filter { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }
-        return AegisSession.directory.appendingPathComponent("profiles", isDirectory: true)
-            .appendingPathComponent(safe.isEmpty ? "primary" : safe, isDirectory: true).appendingPathComponent("downloads.json")
+        AegisProfileFiles.file("downloads.json", profileID: pid)
     }
 
     func load(profileID pid: String) {
         guard pid != profileID || (!isLoaded && loadToken == nil) else { return }
         flushSaveSync()
+        if profileID != pid {
+            changedBeforeLoad = false
+            clearedBeforeLoad = false
+            hasUnreadCompletion = false
+            items = items.filter { $0.isActive || privateDownloadIDs.contains($0.id) }
+        }
         profileID = pid
         isLoaded = false
         let token = UUID()
         loadToken = token
-        changedBeforeLoad = false
-        clearedBeforeLoad = false
-        hasUnreadCompletion = false
-        let live = items.filter(\.isActive)
-        items = live
         let url = fileURL(for: pid)
         ioQueue.async {
-            let loaded = Self.read(from: url)
+            let loaded = AegisDownloadRecord.readHistory(from: url)
             DispatchQueue.main.async { self.finishLoad(loaded, token: token) }
         }
     }
 
-    private func finishLoad(_ disk: [AegisDownloadRecord], token: UUID) {
+    private func finishLoad(_ disk: [AegisDownloadRecord]?, token: UUID) {
         guard loadToken == token else { return }
         loadToken = nil
+        guard let disk else { return }
         isLoaded = true
         let sanitized = (clearedBeforeLoad ? [] : disk).map { rec -> AegisDownloadRecord in
-            guard rec.status == .inProgress else { return rec }
-            var copy = rec
+            guard rec.status == .inProgress else { return rec.sanitizedForHistory() }
+            var copy = rec.sanitizedForHistory()
             copy.status = .cancelled
             copy.errorMessage = "上次退出前未完成"
             return copy
         }
-        let earlyIDs = Set(items.map(\.id))
-        let merged = items + sanitized.filter { !earlyIDs.contains($0.id) }
-        items = Array(merged.prefix(100))
+        var seen = Set(items.map(\.id))
+        items += sanitized.filter { seen.insert($0.id).inserted }.prefix(100)
         if changedBeforeLoad || sanitized != disk { scheduleSave() }
     }
 
@@ -490,16 +490,16 @@ final class AegisDownloads: NSObject, ObservableObject, WKDownloadDelegate {
     }
 
     func removeRecord(id: UUID) {
+        if activeDownloads[id] != nil { cancel(id: id) }
         let isPrivate = privateDownloadIDs.remove(id) != nil
         privateHostIDs.removeValue(forKey: id)
-        if activeDownloads[id] != nil { cancel(id: id) }
         items.removeAll { $0.id == id }
         if !isPrivate { scheduleSave() }
     }
 
-    func clearHistory(isPrivate: Bool = false) {
-        if isPrivate {
-            let removable = Set(items.filter { !$0.isActive && privateDownloadIDs.contains($0.id) }.map(\.id))
+    func clearHistory(for model: AegisWindowModel) {
+        if model.isPrivate {
+            let removable = Set(visibleItems(for: model).filter { !$0.isActive }.map(\.id))
             for id in removable { privateDownloadIDs.remove(id); privateHostIDs.removeValue(forKey: id) }
             items.removeAll { removable.contains($0.id) }
             return
@@ -532,7 +532,7 @@ final class AegisDownloads: NSObject, ObservableObject, WKDownloadDelegate {
     func flushSaveSync() {
         if let token = loadToken, changedBeforeLoad {
             let url = fileURL(for: profileID)
-            let disk = ioQueue.sync { Self.read(from: url) }
+            let disk = ioQueue.sync { AegisDownloadRecord.readHistory(from: url) }
             finishLoad(disk, token: token)
         }
         guard saveTask != nil else { ioQueue.sync {}; return }
@@ -561,15 +561,8 @@ final class AegisDownloads: NSObject, ObservableObject, WKDownloadDelegate {
     }
 
     private nonisolated static func write(_ records: [AegisDownloadRecord], to url: URL) {
-        guard let data = try? JSONEncoder().encode(records) else { return }
-        let fm = FileManager.default
-        try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        try? data.write(to: url, options: .atomic)
-        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-    }
-
-    private nonisolated static func read(from url: URL) -> [AegisDownloadRecord] {
-        (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode([AegisDownloadRecord].self, from: $0) } ?? []
+        guard let data = try? JSONEncoder().encode(records.map { $0.sanitizedForHistory() }) else { return }
+        try? AegisProfileFiles.write(data, to: url)
     }
 
     private static func resolveSourceHost(url: URL?, fallback: String?) -> String {
@@ -585,12 +578,11 @@ final class AegisDownloads: NSObject, ObservableObject, WKDownloadDelegate {
     }
 
     func track(_ download: WKDownload, host: AegisTabHost?, sourceHostFallback: String? = nil, isEphemeral: Bool = false) {
-        guard AegisGuard.active?.isReady == true, AegisEngine.shared.isConfigured else { download.cancel { _ in }; return }
-        let isPrivate = host?.isPrivate == true
+        guard let host, AegisGuard.active?.isReady == true, AegisEngine.shared.isConfigured else { download.cancel { _ in }; return }
         let key = ObjectIdentifier(download)
-        privateDownloadFlags[key] = isPrivate || isEphemeral || host == nil
+        privateDownloadFlags[key] = host.isPrivate || isEphemeral
         pendingDownloads[key] = download
-        if let host { hosts[key] = WeakHost(host) }
+        hosts[key] = WeakHost(host)
         if let sourceHostFallback, !sourceHostFallback.isEmpty { sourceHostFallbacks[key] = sourceHostFallback }
         download.delegate = self
     }
@@ -601,13 +593,10 @@ final class AegisDownloads: NSObject, ObservableObject, WKDownloadDelegate {
     ) {
         let key = ObjectIdentifier(download)
         let guardOK = AegisGuard.active?.isReady ?? (hosts[key]?.value?.guardReady == true)
-        guard guardOK, AegisEngine.shared.isConfigured,
+        guard pendingDownloads[key] != nil, hosts[key]?.value != nil, guardOK, AegisEngine.shared.isConfigured,
               let target = request.url, target.user == nil, target.password == nil,
-              let scheme = target.scheme?.lowercased(), (scheme == "http" || scheme == "https") else {
-            decisionHandler(.cancel)
-            return
-        }
-        if let h = target.host?.lowercased(), AegisTab.isPrivateOrLoopbackHost(h) {
+              let host = target.host, !host.isEmpty, !AegisTab.isPrivateOrLoopbackHost(host),
+              let scheme = target.scheme?.lowercased(), scheme == "https" || (scheme == "http" && response.url?.scheme?.lowercased() == "http") else {
             decisionHandler(.cancel)
             return
         }
@@ -620,7 +609,7 @@ final class AegisDownloads: NSObject, ObservableObject, WKDownloadDelegate {
             kLSQuarantineAgentNameKey as String: "Aegis",
             kLSQuarantineTypeKey as String: kLSQuarantineTypeWebDownload as String,
         ]
-        if let source, ["http", "https"].contains(source.scheme?.lowercased() ?? "") {
+        if let source, AegisTab.canAutoSave(source) {
             props[kLSQuarantineDataURLKey as String] = source
         }
         var values = URLResourceValues()
@@ -702,7 +691,8 @@ final class AegisDownloads: NSObject, ObservableObject, WKDownloadDelegate {
     func download(_ download: WKDownload, decideDestinationUsing response: URLResponse,
                   suggestedFilename: String, completionHandler: @escaping @MainActor (URL?) -> Void) {
         let key = ObjectIdentifier(download)
-        guard pendingDownloads[key] != nil, AegisGuard.active?.isReady == true, AegisEngine.shared.isConfigured else {
+        guard pendingDownloads[key] != nil, hosts[key]?.value != nil, AegisGuard.active?.isReady == true, AegisEngine.shared.isConfigured else {
+            cleanupDownload(id: nil, key: key)
             completionHandler(nil); return
         }
         let dst = uniqueDestination(for: suggestedFilename)
@@ -717,10 +707,7 @@ final class AegisDownloads: NSObject, ObservableObject, WKDownloadDelegate {
         }
         let expected = response.expectedContentLength > 0 ? response.expectedContentLength : 0
         let reqURL = download.originalRequest?.url ?? response.url
-        let srcString: String? = {
-            guard let s = reqURL?.scheme?.lowercased(), s == "http" || s == "https" else { return nil }
-            return reqURL?.absoluteString
-        }()
+        let srcString = reqURL.flatMap { !isPrivate && AegisTab.canAutoSave($0) ? $0.absoluteString : nil }
         let record = AegisDownloadRecord(
             id: id, filename: dst.lastPathComponent, destinationPath: dst.path, sourceURL: srcString,
             sourceHost: Self.resolveSourceHost(url: reqURL, fallback: sourceHostFallbacks[key]),
@@ -728,7 +715,10 @@ final class AegisDownloads: NSObject, ObservableObject, WKDownloadDelegate {
             errorMessage: nil, startedAt: Date(), finishedAt: nil
         )
         items.insert(record, at: 0)
-        if items.count > 100 { items.removeLast(items.count - 100) }
+        // Never evict another private window's records or an in-flight transfer.
+        let owner = privateHostIDs[id]
+        let excess = items.filter { !$0.isActive && privateHostIDs[$0.id] == owner }.dropFirst(99)
+        for old in excess { removeRecord(id: old.id) }
         observeProgress(for: download, id: id)
         if !isPrivate { scheduleSave() }
         completionHandler(dst)
@@ -757,9 +747,9 @@ final class AegisDownloads: NSObject, ObservableObject, WKDownloadDelegate {
         if let recID, let idx = items.firstIndex(where: { $0.id == recID }), items[idx].status == .inProgress {
             items[idx].status = isCancel ? .cancelled : .failed
             items[idx].finishedAt = Date()
-            items[idx].errorMessage = isCancel ? "已取消" : error.localizedDescription
+            items[idx].errorMessage = isCancel ? "已取消" : "下载失败，请从原页面重试"
         }
-        if !isCancel { hosts[key]?.value?.presentToast("下载失败：\(error.localizedDescription)", fileURL: nil) }
+        if !isCancel { hosts[key]?.value?.presentToast("下载失败，请从原页面重试", fileURL: nil) }
         cleanupDownload(id: recID, key: key)
         if !isPrivate { scheduleSave() }
     }

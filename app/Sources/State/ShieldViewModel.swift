@@ -75,10 +75,11 @@ final class ShieldViewModel: ObservableObject {
     @Published var isCheckingPatrolPermission: Bool = false
     @Published var isRequestingPatrolNotification: Bool = false
     /// True only when both CLI OAuth shim and macOS default http(s) routing (when Aegis takeover is ON) are live.
-    var isDesktopLoginTakeoverVerified: Bool {
-        guard snapshot.defenses.oauth_locked else { return false }
-        return (aegisStatus?.oauth_takeover ?? true) && isSystemURLRouterActive
+    var loginTakeover: LoginTakeover {
+        LoginTakeover.evaluate(locked: snapshot.defenses.oauth_locked, aegis: aegisStatus,
+                               routerActive: isSystemURLRouterActive)
     }
+    var isDesktopLoginTakeoverVerified: Bool { loginTakeover == .active }
     /// True while a 身份空间 is being entered or its exit measured: the gate is paused on purpose,
     /// so breach handling and toasts stay quiet (SpaceTransition shows the one progress view).
     var spaceTransitionActive = false
@@ -94,6 +95,16 @@ final class ShieldViewModel: ObservableObject {
     @Published var lastUpdateCheckAt: Date?
     let updateProgress = UpdateProgressState()
     let updateScheduler = UpdateScheduleState()
+    @Published var automaticUpdateChecks = UpdatePreferences.automatic() {
+        didSet {
+            UpdatePreferences.setAutomatic(automaticUpdateChecks)
+            if automaticUpdateChecks {
+                checkForUpdatesIfStale(delaySeconds: 1)
+            } else {
+                updateScheduler.cancelAutomaticCheck()
+            }
+        }
+    }
     @Published private(set) var isPopoverVisible: Bool = false
     @Published private(set) var isDashboardVisible: Bool = false
     @Published var dismissedUpdateVersion: String? {
@@ -137,8 +148,22 @@ final class ShieldViewModel: ObservableObject {
     var lastBreachNotificationKey: String?
     var lastBreachNotificationAt: Date = .distantPast
     var lastRefreshAt: Date? {
-        didSet { if hasLiveRoute != (lastRefreshAt != nil) { hasLiveRoute = lastRefreshAt != nil } }
+        didSet {
+            let current = RouteFreshness.isCurrent(lastRefreshAt)
+            if hasLiveRoute != current { hasLiveRoute = current }
+            routeExpiry?.cancel()
+            guard current, let sample = lastRefreshAt else { return }
+            let expiry = DispatchWorkItem { [weak self] in
+                guard let self, self.lastRefreshAt == sample else { return }
+                self.lastRefreshAt = nil
+                self.onStatusChange?(self.snapshot, self.purity)
+            }
+            routeExpiry = expiry
+            DispatchQueue.main.asyncAfter(deadline: .now() + max(0, RouteFreshness.maxAge + sample.timeIntervalSinceNow),
+                                          execute: expiry)
+        }
     }
+    private var routeExpiry: DispatchWorkItem?
     @Published private(set) var hasLiveRoute = false
     private var lastProbeAttemptAt: Date?
     var gateClosedAt = Date.distantPast // auto-reopen only trusts probes STARTED after the last close
@@ -185,6 +210,7 @@ final class ShieldViewModel: ObservableObject {
 
     deinit {
         timer?.invalidate(); purityTimer?.invalidate(); updateTimer?.invalidate()
+        routeExpiry?.cancel()
         updateScheduler.cancelAll()
         verificationTimeout?.cancel(); gateProbeTask?.cancel(); pathDebounceTask?.cancel()
         networkSettleEndTask?.cancel(); graceRecheckTask?.cancel(); routerRecheckTask?.cancel()
@@ -314,12 +340,12 @@ final class ShieldViewModel: ObservableObject {
         pTimer.tolerance = 600.0
         purityTimer = pTimer
 
-        checkForUpdatesIfStale(minInterval: Self.launchUpdateCheckInterval, delaySeconds: 8.0)
+        checkForUpdatesIfStale(delaySeconds: 8.0)
         updateTimer?.invalidate()
-        let uTimer = Timer.scheduledTimer(withTimeInterval: Self.autoUpdateCheckInterval, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.checkForUpdatesIfStale(minInterval: Self.autoUpdateCheckInterval - 30) }
+        let uTimer = Timer.scheduledTimer(withTimeInterval: 15 * 60, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.checkForUpdatesIfStale() }
         }
-        uTimer.tolerance = 900.0
+        uTimer.tolerance = 90.0
         updateTimer = uTimer
 
         let wsCenter = NSWorkspace.shared.notificationCenter
@@ -546,7 +572,7 @@ final class ShieldViewModel: ObservableObject {
                         )
                     }
                     if updated.hasUnprotectedCLI {
-                        self.killUnprotectedCLI(pids: defenses.unprotected_cli_pids, details: defenses.unprotectedCLIDetails)
+                        self.killUnprotectedCLI(pids: defenses.unprotected_cli_pids)
                     }
                 }
             }

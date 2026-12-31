@@ -284,7 +284,7 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
 
     func closeTab(_ tab: AegisTab) {
         guard let idx = tabs.firstIndex(where: { $0.id == tab.id }) else { return }
-        if !isPrivate, let url = tab.sessionURL {
+        if !isPrivate, let url = tab.sessionURL, AegisTab.canAutoSave(url) {
             closedURLs.append(url)
             if closedURLs.count > 30 { closedURLs.removeFirst() }
         }
@@ -400,7 +400,7 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
     func closeOtherTabs(keeping survivor: AegisTab) {
         let others = tabs.filter { $0.id != survivor.id }
         for tab in others {
-            if !isPrivate, let url = tab.sessionURL {
+            if !isPrivate, let url = tab.sessionURL, AegisTab.canAutoSave(url) {
                 closedURLs.append(url)
                 if closedURLs.count > 30 { closedURLs.removeFirst() }
             }
@@ -414,7 +414,7 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
     func copyTabURL(_ tab: AegisTab) {
         guard let url = tab.sessionURL else { return }
         let pb = NSPasteboard.general
-        if isPrivate {
+        if isPrivate || !AegisTab.canAutoSave(url) {
             pb.prepareForNewContents(with: .currentHostOnly)
             let item = NSPasteboardItem()
             item.setString(url.absoluteString, forType: .string)
@@ -497,7 +497,7 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
     }
 
     var sessionURLs: [String] {
-        tabs.compactMap { $0.sessionURL?.absoluteString }
+        isPrivate ? [] : tabs.compactMap(\.sessionURL).filter(AegisTab.canAutoSave).map(\.absoluteString)
     }
 
     func dismissFind() {

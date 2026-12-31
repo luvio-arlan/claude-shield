@@ -9,7 +9,7 @@
 
 #[cfg(unix)] use crate::aegis_install::is_real_home;
 use crate::config::ShieldConfig;
-use crate::profiles::{active_profile, desktop_user_data_dir, IdentityProfile};
+use crate::profiles::{strict_active_profile, desktop_user_data_dir, IdentityProfile};
 use crate::space_purify::{
     claude_json_backup_paths, compute_contamination_score, load_last_purified_ip,
     load_pending_webkit_purges, measure_path_stats, primary_cli_aux_paths, scan_headline,
@@ -47,7 +47,7 @@ const AUDITED_ENV_VARS: &[&str] = &[
 
 pub fn try_resolve_target_profile(cfg: &ShieldConfig, profile_id: Option<&str>) -> Result<IdentityProfile, String> {
     let Some(id) = profile_id.map(str::trim).filter(|id| !id.is_empty()) else {
-        return Ok(active_profile(cfg));
+        return strict_active_profile(cfg);
     };
     crate::profiles::load_profiles_strict(cfg)?.profiles.into_iter().find(|p| p.id == id)
         .ok_or_else(|| "未找到指定的身份空间".into())

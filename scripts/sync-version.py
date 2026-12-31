@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import argparse
 import re
-import subprocess
 import sys
 from pathlib import Path
 
@@ -13,18 +12,12 @@ ROOT = Path(__file__).resolve().parent.parent
 VERSION_FILE = ROOT / "VERSION"
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$")
 
-CARGO_MANIFESTS = [
-    ROOT / "core/Cargo.toml",
-    ROOT / "mobile/core-ffi/Cargo.toml",
-]
-
-
 def _replace_once(path: Path, pattern: str, replacement: str, check_only: bool, mismatches: list[str]) -> bool:
     if not path.is_file():
         mismatches.append(f"Missing file: {path.relative_to(ROOT)}")
         return False
     original = path.read_text(encoding="utf-8")
-    updated, count = re.subn(pattern, replacement, original, count=1, flags=re.M)
+    updated, count = re.subn(pattern, replacement, original, flags=re.M)
     if count != 1:
         mismatches.append(f"Pattern not uniquely matched in {path.relative_to(ROOT)}: {pattern}")
         return False
@@ -35,21 +28,6 @@ def _replace_once(path: Path, pattern: str, replacement: str, check_only: bool, 
             path.write_text(updated, encoding="utf-8")
         return True
     return False
-
-
-def _refresh_cargo_locks() -> None:
-    for manifest in CARGO_MANIFESTS:
-        if not manifest.is_file():
-            continue
-        proc = subprocess.run(
-            ["cargo", "metadata", "--manifest-path", str(manifest), "--format-version", "1", "--offline"],
-            cwd=ROOT,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if proc.returncode != 0:
-            print(f"⚠️ cargo metadata offline failed for {manifest.relative_to(ROOT)}: {proc.stderr.strip()}", file=sys.stderr)
 
 
 def _sync_version_file(version: str, check_only: bool, mismatches: list[str], changed: list[str]) -> None:
@@ -80,18 +58,24 @@ def sync_all(version: str, check_only: bool) -> int:
         (ROOT / "mobile/android/app/build.gradle.kts", r'versionName = "[0-9]+\.[0-9]+\.[0-9]+"', f'versionName = "{version}"'),
         (ROOT / "mobile/ios/project.yml", r'MARKETING_VERSION: "[0-9]+\.[0-9]+\.[0-9]+"', f'MARKETING_VERSION: "{version}"'),
     ]
+    # Bumping local packages must never resolve or silently update third-party dependencies.
+    for lock, packages in (
+        ("core/Cargo.lock", ("claude-shield-core",)),
+        ("mobile/core-ffi/Cargo.lock", ("claude-shield-core", "claude-shield-mobile-ffi")),
+    ):
+        for package in packages:
+            pattern = rf'^name = "{re.escape(package)}"\nversion = "[0-9]+\.[0-9]+\.[0-9]+"'
+            rules.append((ROOT / lock, pattern, f'name = "{package}"\nversion = "{version}"'))
     for path, pattern, replacement in rules:
         if _replace_once(path, pattern, replacement, check_only, mismatches):
             changed.append(str(path.relative_to(ROOT)))
 
-    if not check_only and changed:
-        _refresh_cargo_locks()
     if mismatches:
         print("❌ Version sync check failed:\n" + "\n".join(f"  - {m}" for m in mismatches), file=sys.stderr)
         return 1
     msg = (
         f"✅ Active manifests match VERSION ({version})." if check_only
-        else (f"✅ Synced version {version} across {len(changed)} file(s)." if changed else f"✅ Already at {version}.")
+        else (f"✅ Synced version {version} across {len(set(changed))} file(s)." if changed else f"✅ Already at {version}.")
     )
     print(msg)
     return 0

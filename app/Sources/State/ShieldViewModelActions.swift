@@ -293,7 +293,7 @@ extension ShieldViewModel {
         }
     }
 
-    func killUnprotectedCLI(pids: [String], details: [String] = []) {
+    func killUnprotectedCLI(pids: [String]) {
         let candidatePIDs = pids.filter { !inFlightKillCLIPIDs.contains($0) }
         guard !candidatePIDs.isEmpty else { return }
         inFlightKillCLIPIDs.formUnion(candidatePIDs)
@@ -312,24 +312,12 @@ extension ShieldViewModel {
                 return
             }
 
-            let confirmedDetails = freshDefenses?.unprotectedCLIDetails.filter { detail in
-                confirmedPIDs.contains { pid in detail.hasPrefix("#\(pid) ") }
-            } ?? details
             let killed = RustCoreBridge.killPIDs(confirmedPIDs)
-
             if killed > 0 {
-                let targetSummary = confirmedDetails.isEmpty
-                    ? confirmedPIDs.map { "#\($0)" }.joined(separator: "、")
-                    : confirmedDetails.joined(separator: "；")
-                Self.postSystemNotificationAsync(
-                    title: "Claude Shield 已紧急断开",
-                    body: "发现未走安全门禁的 Claude Code 进程（\(targetSummary)），已自动终止防裸连！"
-                )
-                await MainActor.run {
-                    self.showToast("已终止 \(killed) 个未受保护的 CLI 进程（\(targetSummary)）")
-                }
+                let message = "已终止 \(killed) 个未受保护的 Claude Code 进程。"
+                Self.postSystemNotificationAsync(title: "Claude Shield 已紧急断开", body: message)
+                await MainActor.run { self.showToast(message) }
             }
-
             try? await Task.sleep(nanoseconds: 600_000_000)
             await MainActor.run {
                 self.inFlightKillCLIPIDs.subtract(candidatePIDs)
@@ -355,10 +343,12 @@ extension ShieldViewModel {
                 Self.postSystemNotificationAsync(title: "Claude Shield 已紧急断开", body: reason)
             }
             await MainActor.run {
-                if let out = outcome, out.killed_cli > 0 {
-                    self.showToast("已执行紧急急停（已终止桌面版与 \(out.killed_cli) 个 CLI 进程）")
+                if totalKilled > 0 {
+                    self.showToast("已终止 \(totalKilled) 个 Claude 进程")
+                } else if outcome == nil {
+                    self.showToast("未能确认急停结果，请检查运行中的进程")
                 } else {
-                    self.showToast("已执行紧急急停（Claude 进程已终止）")
+                    self.showToast("本次未终止进程，请核对运行状态")
                 }
             }
             try? await Task.sleep(nanoseconds: 600_000_000)
@@ -747,7 +737,7 @@ extension ShieldViewModel {
     }
 
     func maybePromptSystemURLRouterBeforeDesktopLaunch() {
-        guard (aegisStatus?.oauth_takeover ?? true) else { return }
+        guard let aegisStatus, aegisStatus.supported, aegisStatus.configured, aegisStatus.installed, aegisStatus.oauth_takeover else { return }
         refreshSystemURLRouterStatus()
         guard !isSystemURLRouterActive else { return }
         guard Date().timeIntervalSince(lastAutoRouterPromptAt) >= 600 else { return }

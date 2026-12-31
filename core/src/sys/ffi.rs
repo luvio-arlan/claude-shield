@@ -1,5 +1,5 @@
 use crate::aegis::{
-    aegis_runtime, aegis_status, drain_inbox, handle_oauth_url, open_in_aegis, set_oauth_takeover,
+    aegis_runtime, aegis_status, drain_profile_inbox, handle_oauth_url, open_in_aegis, set_oauth_takeover,
 };
 use crate::exit_lease::{
     current_lease_epoch, current_unix_ms, is_timestamp_revoked,
@@ -518,11 +518,14 @@ pub extern "C" fn claude_shield_aegis_runtime_json() -> *mut c_char {
     })
 }
 
+/// # Safety
+/// Both arguments must be null or valid NUL-terminated UTF-8 strings.
 #[no_mangle]
-pub extern "C" fn claude_shield_aegis_drain_inbox_json() -> *mut c_char {
+pub unsafe extern "C" fn claude_shield_aegis_drain_profile_inbox_json(profile: *const c_char, store: *const c_char) -> *mut c_char {
     ffi_catch_ptr(|| {
+        let (Some(id), Some(uuid)) = (unsafe { c_str_opt(profile) }, unsafe { c_str_opt(store) }) else { return ptr::null_mut() };
         let cfg = ShieldConfig::load_cached();
-        into_raw_c_string(serde_json::to_string(&drain_inbox(&cfg)).ok())
+        into_raw_c_string(serde_json::to_string(&drain_profile_inbox(&cfg, id, uuid)).ok())
     })
 }
 
@@ -682,19 +685,23 @@ pub unsafe extern "C" fn claude_shield_node_switch_plan_json(input_json: *const 
 }
 
 /// # Safety
-/// All pointers must be null or valid NUL-terminated UTF-8 C strings.
+/// `input` must be null or a valid NUL-terminated UTF-8 C string.
 #[no_mangle]
-pub unsafe extern "C" fn claude_shield_node_switch_begin_json(group: *const c_char, from: *const c_char, to: *const c_char, country: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn claude_shield_node_switch_run_json(input: *const c_char) -> *mut c_char {
     ffi_catch_ptr(|| {
-        let cfg = ShieldConfig::load();
-        let s = |p| unsafe { c_str_opt(p) }.unwrap_or("");
-        into_raw_c_string(serde_json::to_string(&crate::node_switch_exec::begin(&cfg, s(group), s(from), s(to), s(country))).ok())
+        let Some(req) = unsafe { c_str_opt(input) }.and_then(|s| serde_json::from_str(s).ok()) else { return ptr::null_mut(); };
+        into_raw_c_string(serde_json::to_string(&crate::node_switch_exec::run(&ShieldConfig::load(), req)).ok())
     })
 }
 
+/// # Safety
+/// `input` must be null or a valid NUL-terminated UTF-8 C string.
 #[no_mangle]
-pub extern "C" fn claude_shield_node_switch_complete_json() -> *mut c_char {
-    ffi_catch_ptr(|| into_raw_c_string(serde_json::to_string(&crate::node_switch_exec::complete(&ShieldConfig::load())).ok()))
+pub unsafe extern "C" fn claude_shield_reconnect_bound_json(input: *const c_char) -> *mut c_char {
+    ffi_catch_ptr(|| {
+        let Some(profile) = unsafe { c_str_opt(input) }.and_then(|s| serde_json::from_str(s).ok()) else { return ptr::null_mut(); };
+        into_raw_c_string(serde_json::to_string(&crate::node_switch_exec::reconnect(&ShieldConfig::load(), profile)).ok())
+    })
 }
 
 #[no_mangle]

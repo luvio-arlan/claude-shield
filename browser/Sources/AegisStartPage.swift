@@ -29,8 +29,10 @@ struct AegisStartPage: View {
                     searchSurface(s)
                         .padding(.top, 34)
 
-                    favoritesDock(s)
-                        .padding(.top, 30)
+                    if !model.isPrivate {
+                        favoritesDock(s)
+                            .padding(.top, 30)
+                    }
 
                     if model.isPrivate {
                         privateSharedIPNotice(s)

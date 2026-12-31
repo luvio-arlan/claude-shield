@@ -216,9 +216,9 @@ fn hourly_scan_is_incremental_deduplicated_and_windowed() {
     fs::create_dir_all(&proj).expect("create project dir");
     let now = crate::shield_events::now_ts();
     let iso = |ts: i64| {
-        chrono::DateTime::from_timestamp(ts, 0)
+        jiff::Timestamp::from_second(ts)
             .expect("valid unix timestamp")
-            .to_rfc3339()
+            .to_string()
     };
     let line = |id: &str, ts: i64, t: u64, c: u64| {
         format!(

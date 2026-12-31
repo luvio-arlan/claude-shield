@@ -17,7 +17,6 @@ use crate::purity_fields::{filter_ippure_for_exit, IntelView, IpGeo};
 use crate::purity_intel::{classify_ip_profile, fuse_fraud_scores};
 use crate::purity_score::{is_region_supported, timezones_match};
 use crate::risk_level::unknown_level;
-use chrono::Local;
 use reqwest::{Client, Proxy};
 use serde::{Deserialize, Serialize};
 use std::io::{Error as IoError, ErrorKind};
@@ -378,7 +377,7 @@ pub async fn run_mobile_audit(
     device_tz: Option<&str>,
     upstream: &MobileUpstream,
 ) -> MobileAuditReport {
-    let checked_at = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let checked_at = crate::local_time::local_timestamp();
     let expected_opt = expected_ip.map(str::trim).filter(|s| !s.is_empty()).map(String::from);
     let device_tz_opt = device_tz.map(str::trim).filter(|s| !s.is_empty()).map(String::from);
 
@@ -538,7 +537,7 @@ pub async fn mobile_quick_gate_check(
     expected_ip: Option<&str>,
     upstream: &MobileUpstream,
 ) -> MobileQuickGateCheck {
-    let checked_at = Local::now().format("%H:%M:%S").to_string();
+    let checked_at = crate::local_time::local_clock();
     let expected_opt = expected_ip.map(str::trim).filter(|s| !s.is_empty()).map(String::from);
     let guard = match build_mobile_client(upstream, 5).await {
         Ok(g) => g,

@@ -15,7 +15,6 @@ use crate::gate_policy::{
     write_all_or_cut, RawAuditEntry,
 };
 use std::collections::VecDeque;
-use std::fs;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -70,7 +69,7 @@ pub struct GateRuntime {
     watchers: AtomicUsize,
     audit_log: Mutex<VecDeque<RawAuditEntry>>,
     audit_ring: Arc<crate::gate_audit::GateAuditRing>,
-    vpn_route: RwLock<Option<crate::vpn::Route>>,
+    verified_route: RwLock<Option<crate::gate_supervisor::VerifiedRoute>>,
     verifier: RwLock<Option<Arc<crate::gate_supervisor::GateVerifierConfig>>>,
     peer_lookup_sem: Arc<Semaphore>,
     pre_connect_lock: tokio::sync::Mutex<Option<(u64, std::time::Instant)>>,
@@ -86,7 +85,7 @@ impl GateRuntime {
     pub fn new_for_config(cfg: &ShieldConfig) -> Arc<Self> {
         let state_path = cfg.config_dir.join("gate_mode.state");
         let boot_uuid = crate::pf_guard::current_boot_session_uuid();
-        let (mode, reason) = match fs::read_to_string(&state_path) {
+        let (mode, reason) = match crate::fs_atomic::read_bounded_regular_file_io(&state_path, 8192).and_then(|b| String::from_utf8(b).map_err(std::io::Error::other)) {
             Ok(raw) => GateMode::from_persisted_for_boot(&raw, &boot_uuid),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (GateMode::FrozenSleep, Some("boot_unverified".to_string())),
             Err(_) => (GateMode::TrippedDrift, Some("state_corrupt".to_string())),
@@ -129,7 +128,7 @@ impl GateRuntime {
             watchers: AtomicUsize::new(0),
             audit_log: Mutex::new(VecDeque::with_capacity(MAX_AUDIT_ENTRIES)),
             audit_ring: Arc::new(crate::gate_audit::GateAuditRing::new()),
-            vpn_route: RwLock::new(None),
+            verified_route: RwLock::new(None),
             verifier: RwLock::new(None),
             peer_lookup_sem: Arc::new(Semaphore::new(MAX_CONCURRENT_PEER_LOOKUPS)),
             pre_connect_lock: tokio::sync::Mutex::new(None),
@@ -764,7 +763,7 @@ pub(crate) async fn handle_ipc_client(stream: ControlStream, rt: Arc<GateRuntime
                         _ => { ok = false; err = Some("无法确认暂停来源".into()); }
                     }
                 }
-                "open" | "resume" | "verify_now" => (ok, err, persisted) = crate::gate_supervisor::apply_ipc_open(&rt, &req, false).await,
+                "open" | "resume" | "resume_manual" | "verify_now" => (ok, err, persisted) = crate::gate_supervisor::apply_ipc_open(&rt, &req, false).await,
                 "open_auto" => (ok, err, persisted) = crate::gate_supervisor::apply_ipc_open(&rt, &req, true).await,
                 "reload" => persisted = rt.reload_checked(&req).await,
                 "telemetry_on" => rt.reload_policy(None, Some(true)),

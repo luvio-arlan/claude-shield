@@ -99,10 +99,10 @@ extension ShieldViewModel {
             let kind = finding.kind
             Task.detached(priority: .utility) { _ = CoreWorkerClient.shared.usageGuard("alert", kind) }
             Self.postSystemNotificationAsync(
-                title: "用法提醒 · \(finding.title)",
+                title: "Claude Shield · 用量提醒",
                 body: finding.isAIDriven
-                    ? "订阅账号只适合本人手动使用。可在 Claude Shield 里一键结束，或开启严格模式自动拦截。"
-                    : finding.detail,
+                    ? "发现需要核对的本机调用，请打开控制台查看进程和处理选项。"
+                    : "近期调用达到提醒条件，可在控制台查看本机统计。",
                 sound: nil
             )
             if !finding.isAIDriven,
@@ -451,7 +451,7 @@ struct UsageGuardSettingsCard: View {
                 .padding(.horizontal, 22)
                 .padding(.vertical, 15)
 
-                Text("这些规则只能避开明显的高风险用法，无法保证账号不被封禁。")
+                Text("提醒基于本机用量记录，无法反映服务端的实际限额。")
                     .font(ShieldType.captionRegular)
                     .foregroundColor(palette.subtleLabelColor)
                     .frame(maxWidth: .infinity, alignment: .leading)

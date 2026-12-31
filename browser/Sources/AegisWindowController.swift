@@ -98,53 +98,57 @@ enum AegisSession {
     private static var legacyFileURL: URL { directory.appendingPathComponent("session.json") }
 
     static func fileURL(for profileID: String) -> URL {
-        let filtered = profileID.filter { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }
-        let safe = filtered.isEmpty ? "primary" : filtered
-        return directory
-            .appendingPathComponent("profiles", isDirectory: true)
-            .appendingPathComponent(safe, isDirectory: true)
-            .appendingPathComponent("session.json")
+        AegisProfileFiles.file("session.json", profileID: profileID)
     }
 
-    static func load(profileID: String) -> [[URL]] {
-        let url = fileURL(for: profileID)
-        let sourceURL: URL
-        if FileManager.default.fileExists(atPath: url.path) {
-            sourceURL = url
-        } else if profileID == "primary", FileManager.default.fileExists(atPath: legacyFileURL.path) {
-            sourceURL = legacyFileURL
-        } else {
-            return []
-        }
-        guard let data = try? Data(contentsOf: sourceURL),
-              let snap = try? JSONDecoder().decode(Snapshot.self, from: data) else { return [] }
-        return snap.windows
-            .map {
-                $0.compactMap { URL(string: $0) }.filter {
-                    ["http", "https"].contains($0.scheme?.lowercased() ?? "")
-                        && !AegisTab.isPrivateOrLoopbackHost($0.host ?? "")
+    private static func restorable(_ windows: [[String]]) -> [[URL]] {
+        windows.map { entries in
+            entries.compactMap { URL(string: $0) }.filter(AegisTab.canAutoSave)
+        }.filter { !$0.isEmpty }
+    }
+
+    // A missing file is a fresh session. A failed read must not authorize a
+    // later save over user data whose contents we could not validate.
+    static func load(profileID: String) -> [[URL]]? {
+        guard AegisProfileFiles.validID(profileID) else { return nil }
+        return writeQueue.sync {
+            var source = fileURL(for: profileID)
+            let snapshot: Snapshot
+            do {
+                let data: Data
+                do {
+                    data = try AegisProfileFiles.read(source)
+                } catch CocoaError.fileReadNoSuchFile where profileID == "primary" {
+                    source = legacyFileURL
+                    data = try AegisProfileFiles.read(source)
                 }
+                snapshot = try JSONDecoder().decode(Snapshot.self, from: data)
+            } catch CocoaError.fileReadNoSuchFile {
+                return []
+            } catch {
+                return nil
             }
-            .filter { !$0.isEmpty }
+            let urls = restorable(snapshot.windows)
+            let safe = urls.map { $0.map(\.absoluteString) }
+            if safe != snapshot.windows, let data = try? JSONEncoder().encode(Snapshot(windows: safe)) {
+                try? AegisProfileFiles.write(data, to: source)
+            }
+            return urls
+        }
     }
 
     static func save(_ windows: [[String]], profileID: String, sync: Bool = false) {
-        let snap = Snapshot(windows: windows.filter { !$0.isEmpty })
+        guard AegisProfileFiles.validID(profileID) else { return }
         let target = fileURL(for: profileID)
-        let parent = target.deletingLastPathComponent()
         let write = {
+            let snap = Snapshot(windows: restorable(windows).map { $0.map(\.absoluteString) })
             guard let data = try? JSONEncoder().encode(snap) else { return }
-            let fm = FileManager.default
-            try? fm.createDirectory(at: parent, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            try? data.write(to: target, options: .atomic)
-            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: target.path)
+            try? AegisProfileFiles.write(data, to: target)
         }
-        if sync {
-            writeQueue.sync { write() }
-        } else {
-            writeQueue.async { write() }
-        }
+        if sync { writeQueue.sync { write() } }
+        else { writeQueue.async { write() } }
     }
+
 }
 
 enum AegisShell {

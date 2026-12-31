@@ -19,7 +19,7 @@ final class GateControlQueue: @unchecked Sendable {
     private var generation: UInt64 = 0
 
     func enqueue(action: String, reason: String?, completion: (@Sendable (ProxyGateStatusModel?) -> Void)? = nil) {
-        let isOpen = action == "open" || action == "open_auto" || action == "verify_now"
+        let isOpen = action == "open" || action == "open_auto" || action == "verify_now" || action == "resume_manual"
         let expectedGen: UInt64 = lock.withLock {
             if !isOpen {
                 generation &+= 1
@@ -85,30 +85,37 @@ extension ShieldViewModel {
 
     var gateUnavailable: Bool { gateStatus?.running != true }
     var needsLiveCheck: Bool {
-        !hasLiveRoute || gateStatus?.upstream_port != snapshot.proxy_port
+        !hasLiveRoute || !RouteFreshness.isCurrent(lastRefreshAt) || gateStatus?.upstream_port != snapshot.proxy_port
+            || gateStatus?.isUpstreamFailing == true
             || gateStatus?.core_version != AppReleaseConfig.currentVersion
     }
     var showsSafe: Bool { exitReady && pfStatus?.needsReactivation != true && !snapshot.hasSplitRoute }
-    var exitReady: Bool {
-        snapshot.isSafe && !needsLiveCheck && isPathSatisfied && !isSystemAsleep
-            && !liveExit.verifying && networkPhase == .steady && gateStatus?.isOpen == true
+    var hasCurrentRoute: Bool {
+        !needsLiveCheck && isPathSatisfied && !isSystemAsleep && !liveExit.verifying
+            && networkPhase == .steady && !spaceTransitionActive && gateStatus?.running == true
+            && gateStatus?.mode != "paused"
     }
+    var exitReady: Bool { snapshot.isSafe && hasCurrentRoute && gateStatus?.isOpen == true }
 
     var isCalmSettling: Bool { networkPhase == .settling || liveExit.verifying || isRetryingTransientProbe }
 
     var effectiveObservedDriftIP: String? {
         let exp = snapshot.expected_ip
-        if snapshot.apiDrift { return snapshot.api_edge?.ip }
+        if hasCurrentRoute && snapshot.apiDrift { return snapshot.api_edge?.ip }
         if let obs = gateStatus?.displayObservedIP, obs != exp {
             return obs
         }
-        return snapshot.driftIP
+        return hasCurrentRoute ? snapshot.driftIP : nil
     }
 
     var canManualVerifyGate: Bool {
-        guard isGateClosedByStatus, !spaceTransitionActive else { return false }
-        let mode = gateStatus?.mode ?? snapshot.defenses.gateModeValue
-        return mode == "tripped_drift" || mode == "frozen_sleep"
+        !spaceTransitionActive && !isSystemAsleep && !isMutatingProfile
+            && gateStatus?.recoveryRequest(version: AppReleaseConfig.currentVersion) != nil
+    }
+
+    var manualVerificationTitle: String {
+        if liveExit.manualCheckPending { return "核验中…" }
+        return gateStatus?.mode == "paused" ? "核验并恢复" : "重新核验出口"
     }
 
     var adoptableNewExitIP: String? {
@@ -155,10 +162,10 @@ extension ShieldViewModel {
 
     func verifyAndReopenGateNow() {
         guard !liveExit.manualCheckPending, !liveExit.adoptPending, !isSystemAsleep, !spaceTransitionActive,
-              gateStatus?.isClosedByGate == true, gateStatus?.mode != "paused" else { return }
+              canManualVerifyGate, let request = gateStatus?.recoveryRequest(version: AppReleaseConfig.currentVersion) else { return }
         liveExit.manualCheckPending = true
         let epoch = gateEpoch
-        GateControlQueue.shared.enqueue(action: "verify_now", reason: nil) { [weak self] status in
+        GateControlQueue.shared.enqueue(action: request.action, reason: request.reason) { [weak self] status in
             Task { @MainActor in
                 guard let self else { return }
                 self.liveExit.manualCheckPending = false

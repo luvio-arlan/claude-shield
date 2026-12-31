@@ -305,11 +305,26 @@ pub fn load_profiles_strict(cfg: &ShieldConfig) -> Result<ProfileStoreSnapshot, 
     let mut store: ProfileStoreSnapshot = serde_json::from_slice(&bytes).map_err(|e| format!("身份空间配置损坏：{e}"))?;
     if store.profiles.is_empty() { return Err("身份空间列表为空".into()); }
     let mut ids = std::collections::HashSet::new();
-    if store.profiles.iter().any(|p| !is_safe_profile_id(&p.id) || !ids.insert(&p.id)
-        || (p.id == PRIMARY_PROFILE_ID) != p.is_primary) {
+    if store.profiles.iter().any(|p| !is_safe_profile_id(&p.id) || !ids.insert(p.id.to_ascii_lowercase())
+        || (p.id == PRIMARY_PROFILE_ID) != p.is_primary || (p.id.eq_ignore_ascii_case(PRIMARY_PROFILE_ID) && !p.is_primary)) {
         return Err("身份空间编号重复或无效，请检查空间配置。".into());
     }
-    if !ids.contains(&store.active_profile_id) {
+    #[cfg(unix)]
+    for profile in &store.profiles {
+        let cli = (!profile.is_primary).then(|| cfg.config_dir.join("profiles").join(&profile.id).join("claude-home"));
+        if profile.cli_config_dir.as_deref().map(Path::new) != cli.as_deref() {
+            return Err("终端目录与身份空间不一致，请检查空间配置。".into());
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut stores = std::collections::HashSet::new();
+        if store.profiles.iter().any(|p| !crate::space_purify::is_valid_uuid(&p.store_uuid)
+            || !stores.insert(p.store_uuid.to_ascii_lowercase())) {
+            return Err("浏览数据标识重复或无效，已停止加载身份空间。".into());
+        }
+    }
+    if !store.profiles.iter().any(|p| p.id == store.active_profile_id) {
         return Err("找不到当前身份空间，请检查空间配置。".into());
     }
     // Keep active profile consistent if flat files were updated via CLI setup
@@ -367,11 +382,13 @@ pub(crate) fn verified_launch_profile(cfg: &ShieldConfig, verified_ip: Option<&s
     }
     let store = load_profiles_strict(&current)?;
     let profile = store.profiles.into_iter().find(|p| p.id == store.active_profile_id).ok_or("当前空间不存在。")?;
-    let cli = (!profile.is_primary).then(|| cfg.config_dir.join("profiles").join(&profile.id).join("claude-home"));
-    if profile.cli_config_dir.as_deref().map(Path::new) != cli.as_deref() {
-        return Err("身份空间目录与配置不一致，已停止启动。".into());
-    }
     Ok((lock, profile))
+}
+
+/// Use at trust boundaries where a damaged store must never select the primary identity.
+pub(crate) fn strict_active_profile(cfg: &ShieldConfig) -> Result<IdentityProfile, String> {
+    let store = load_profiles_strict(cfg)?;
+    store.profiles.into_iter().find(|p| p.id == store.active_profile_id).ok_or_else(|| "找不到当前身份空间。".into())
 }
 
 pub fn active_profile(cfg: &ShieldConfig) -> IdentityProfile {

@@ -520,40 +520,46 @@ struct ShieldStepIndicator: View {
                 let done = idx < currentIndex
                 let active = idx == currentIndex
                 let canJump = done && onSelectStep != nil
-                Button {
-                    if canJump { onSelectStep?(idx) }
-                } label: {
-                    HStack(spacing: 8) {
-                        ZStack {
-                            Circle()
-                                .fill(done ? palette.safeGreen : (active ? palette.inkPrimary : palette.recessedTray))
-                                .frame(width: 24, height: 24)
-                            if done {
-                                Image(systemName: "checkmark")
-                                    .font(.system(size: 11, weight: .bold))
-                                    .foregroundColor(palette.solidFillForeground(for: .good))
-                            } else {
-                                Text("\(idx + 1)")
-                                    .font(.system(size: 12, weight: .bold, design: .rounded))
-                                    .foregroundColor(active ? palette.primaryCTAForeground : palette.subtleLabelColor)
-                            }
+                let step = HStack(spacing: 7) {
+                    ZStack {
+                        Circle()
+                            .fill(done ? palette.safeGreen : (active ? palette.inkPrimary : palette.recessedTray))
+                            .frame(width: 24, height: 24)
+                        if done {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundColor(palette.solidFillForeground(for: .good))
+                        } else {
+                            Text("\(idx + 1)")
+                                .font(.system(size: 12, weight: .bold, design: .rounded))
+                                .foregroundColor(active ? palette.primaryCTAForeground : palette.labelColor)
                         }
-                        Text(label)
-                            .font(active ? ShieldType.body2Semibold : ShieldType.captionMedium)
-                            .foregroundColor(active ? palette.inkPrimary : (done ? palette.safeGreen : palette.subtleLabelColor))
-                            .lineLimit(1)
                     }
-                    .contentShape(Rectangle())
+                    Text(label)
+                        .font(active ? ShieldType.body2Semibold : ShieldType.captionMedium)
+                        .foregroundColor(active ? palette.inkPrimary : (done ? palette.safeGreen : palette.labelColor))
+                        .lineLimit(1)
                 }
-                .buttonStyle(.plain)
-                .disabled(!canJump)
+                .fixedSize()
+                .contentShape(Rectangle())
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("第 \(idx + 1) 步，共 \(steps.count) 步，\(label)")
+                .accessibilityValue(active ? "当前步骤" : (done ? "已完成" : "未开始"))
+                if canJump {
+                    Button { onSelectStep?(idx) } label: { step }
+                        .buttonStyle(.plain)
+                        .help("返回「\(label)」")
+                } else {
+                    step
+                }
 
                 if idx < steps.count - 1 {
                     Rectangle()
                         .fill(done ? palette.safeGreen.opacity(0.55) : palette.dividerColor)
                         .frame(height: 1.5)
-                        .frame(minWidth: 20, maxWidth: .infinity)
-                        .padding(.horizontal, 10)
+                        .frame(minWidth: 6, maxWidth: .infinity)
+                        .padding(.horizontal, 8)
+                        .accessibilityHidden(true)
                 }
             }
         }

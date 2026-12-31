@@ -13,28 +13,31 @@ final class UpdateScheduleState {
     var deferredCheckTask: Task<Void, Never>?
     var activeUpdateTask: Task<Void, Never>?
     var lastAttemptAt: Date = .distantPast
-    var isSilentCheckInFlight: Bool = false
+    var silentCheckTask: Task<Void, Never>?
     var updateOpID: UInt64 = 0
     var lastAttemptedUpdate: AppUpdateInfo?
 
+    func cancelAutomaticCheck() {
+        deferredCheckTask?.cancel()
+        deferredCheckTask = nil
+        silentCheckTask?.cancel()
+        silentCheckTask = nil
+    }
+
     func cancelAll() {
+        cancelAutomaticCheck()
         upToDateResetTask?.cancel(); upToDateResetTask = nil
-        deferredCheckTask?.cancel(); deferredCheckTask = nil
         activeUpdateTask?.cancel(); activeUpdateTask = nil
     }
 }
 
 extension ShieldViewModel {
-    nonisolated static let autoUpdateCheckInterval: TimeInterval = 6 * 3600
-    nonisolated static let launchUpdateCheckInterval: TimeInterval = 15 * 60
-    nonisolated static let settingsOpenRecheckInterval: TimeInterval = 3600
-    nonisolated static let silentUpdateRetryCooldown: TimeInterval = 10 * 60
     private nonisolated static let upToDateDisplayDurationNs: UInt64 = 10_000_000_000
     private nonisolated static let lastUpdateCheckKey = "lastUpdateCheckAt"
 
     static func loadLastUpdateCheckAt() -> Date? {
         let ts = UserDefaults.standard.double(forKey: lastUpdateCheckKey)
-        return ts > 0 ? Date(timeIntervalSince1970: ts) : nil
+        return (0...Date().timeIntervalSince1970).contains(ts) && ts > 0 ? Date(timeIntervalSince1970: ts) : nil
     }
 
     var formattedLastUpdateCheck: String? {
@@ -46,6 +49,20 @@ extension ShieldViewModel {
         return "\(age / 86_400) 天前"
     }
 
+    private var updateRoute: UpdateRoute? {
+        guard exitReady else { return nil }
+        return UpdateRoute(gate: gateStatus, upstreamPort: snapshot.proxy_port)
+    }
+
+    private var routeUnavailableMessage: String {
+        "防护线路尚未就绪，已暂停应用内更新。请先在防护概览核验线路。"
+    }
+
+    var updateCadenceLabel: String {
+        let frequency = automaticUpdateChecks ? "约每 6 小时自动检查" : "仅手动检查"
+        return formattedLastUpdateCheck.map { "\(frequency) · 上次\($0)" } ?? frequency
+    }
+
     var updateCheckHelpText: String {
         switch updatePhase {
         case .downloading, .installing:
@@ -54,32 +71,26 @@ extension ShieldViewModel {
             if info.zipDownloadURL == nil { return "在发布页核验并下载更新" }
             return "点击下载并安全升级至 \(info.tagName)"
         default:
-            if let rel = formattedLastUpdateCheck {
-                return "每 6 小时自动检查更新 · 上次检查：\(rel)，点击立即检查"
-            }
-            return "每 6 小时自动检查更新，点击立即检查"
+            guard updateRoute != nil else { return routeUnavailableMessage }
+            return "\(updateCadenceLabel)，点击立即检查"
         }
     }
 
-    func checkForUpdatesIfStale(
-        minInterval: TimeInterval = ShieldViewModel.autoUpdateCheckInterval,
-        delaySeconds: Double = 0
-    ) {
+    func checkForUpdatesIfStale(delaySeconds: Double = 0) {
+        guard automaticUpdateChecks else { return }
         if delaySeconds > 0 {
             updateScheduler.deferredCheckTask?.cancel()
             updateScheduler.deferredCheckTask = Task { @MainActor [weak self] in
                 try? await Task.sleep(nanoseconds: UInt64(delaySeconds * 1_000_000_000))
                 guard !Task.isCancelled, let self else { return }
-                self.checkForUpdatesIfStale(minInterval: minInterval, delaySeconds: 0)
+                self.checkForUpdatesIfStale()
             }
             return
         }
-        guard !updatePhase.isBusy, !updateScheduler.isSilentCheckInFlight, !isSystemAsleep, isPathSatisfied else { return }
+        guard !updatePhase.isBusy, updateScheduler.silentCheckTask == nil, !isSystemAsleep, isPathSatisfied else { return }
         let now = Date()
-        guard now.timeIntervalSince(updateScheduler.lastAttemptAt) >= Self.silentUpdateRetryCooldown else { return }
-        if let last = lastUpdateCheckAt, now.timeIntervalSince(last) < minInterval {
-            return
-        }
+        guard UpdatePreferences.isDue(now: now, lastAttempt: updateScheduler.lastAttemptAt,
+                                      lastSuccess: lastUpdateCheckAt) else { return }
         checkForUpdates(manual: false)
     }
 
@@ -102,25 +113,34 @@ extension ShieldViewModel {
 
     func checkForUpdates(manual: Bool = false) {
         guard !updatePhase.isBusy else { return }
-        if !manual && updateScheduler.isSilentCheckInFlight { return }
+        guard manual || (automaticUpdateChecks && updateScheduler.silentCheckTask == nil) else { return }
+        if manual { updateScheduler.cancelAutomaticCheck() }
         let previousAvailable = availableUpdate
+        guard let route = updateRoute else {
+            if manual {
+                if previousAvailable == nil {
+                    updateScheduler.lastAttemptedUpdate = nil
+                    updatePhase = .failed(routeUnavailableMessage)
+                }
+                showToast(routeUnavailableMessage)
+            }
+            return
+        }
+        if manual { updateScheduler.lastAttemptedUpdate = nil }
         updateScheduler.upToDateResetTask?.cancel()
         updateScheduler.lastAttemptAt = Date()
         updateScheduler.updateOpID &+= 1
         let opID = updateScheduler.updateOpID
-        if manual {
-            updatePhase = .checking
-        } else {
-            updateScheduler.isSilentCheckInFlight = true
-        }
-        let proxyPort = snapshot.proxy_port
-        Task.detached(priority: manual ? .userInitiated : .utility) {
+        if manual { updatePhase = .checking }
+        let check = Task.detached(priority: manual ? .userInitiated : .utility) {
             do {
-                let info = try await GitHubUpdater.checkLatestRelease(proxyPort: proxyPort)
-                await MainActor.run {
-                    if !manual { self.updateScheduler.isSilentCheckInFlight = false }
+                try Task.checkCancellation()
+                let info = try await GitHubUpdater.checkLatestRelease(route: route)
+                try await MainActor.run {
+                    guard opID == self.updateScheduler.updateOpID, !Task.isCancelled else { return }
+                    guard self.updateRoute == route else { throw GitHubUpdater.UpdateError.routeChanged }
+                    if !manual { self.updateScheduler.silentCheckTask = nil }
                     self.recordSuccessfulUpdateCheck()
-                    guard opID == self.updateScheduler.updateOpID else { return }
                     if !manual && self.updatePhase.isBusy { return }
                     if let info = info {
                         let advanced = previousAvailable.map { AppReleaseConfig.isVersion(info.version, newerThan: $0.version) } ?? false
@@ -130,13 +150,8 @@ extension ShieldViewModel {
                         self.updatePhase = .available(info)
                         self.onStatusChange?(self.snapshot, self.purity)
                         if manual {
-                            if advanced {
-                                self.showToast("已刷新至最新版本 \(info.tagName)，可一键更新")
-                            } else if previousAvailable?.tagName == info.tagName {
-                                self.showToast("已是最新可更新版本 \(info.tagName)")
-                            } else {
-                                self.showToast("发现新版本 \(info.tagName)，可一键更新")
-                            }
+                            let action = info.zipDownloadURL == nil ? "请前往发布页核验并下载" : "可在应用内更新"
+                            self.showToast("发现新版本 \(info.tagName)，\(action)")
                         }
                     } else if manual {
                         self.updatePhase = .upToDate(AppReleaseConfig.shortDisplayVersion)
@@ -148,8 +163,8 @@ extension ShieldViewModel {
                 }
             } catch {
                 await MainActor.run {
-                    if !manual { self.updateScheduler.isSilentCheckInFlight = false }
-                    guard opID == self.updateScheduler.updateOpID else { return }
+                    guard opID == self.updateScheduler.updateOpID, !Task.isCancelled else { return }
+                    if !manual { self.updateScheduler.silentCheckTask = nil }
                     if manual {
                         let msg = (error as? LocalizedError)?.errorDescription ?? "检查更新失败，请确认网络连接"
                         self.updatePhase = previousAvailable.map { .available($0) } ?? .failed(msg)
@@ -158,6 +173,7 @@ extension ShieldViewModel {
                 }
             }
         }
+        if !manual { updateScheduler.silentCheckTask = check }
     }
 
     var retryableUpdate: AppUpdateInfo? {
@@ -166,27 +182,35 @@ extension ShieldViewModel {
 
     func performUpdate(_ info: AppUpdateInfo) {
         guard !updatePhase.isBusy else { return }
-        guard GitHubUpdater.currentAppTeamID() != nil else {
-            showToast("当前版本没有开发者签名，请在发布页手动核验并安装")
+        guard info.zipDownloadURL != nil, GitHubUpdater.currentAppTeamID() != nil else {
+            showToast("请在发布页手动核验并安装")
             openReleasePage(info.htmlURL)
             return
         }
         updateScheduler.upToDateResetTask?.cancel()
+        guard let route = updateRoute else {
+            showToast(routeUnavailableMessage)
+            return
+        }
+        updateScheduler.cancelAutomaticCheck()
         updateScheduler.activeUpdateTask?.cancel()
         updateScheduler.lastAttemptedUpdate = info
         updateScheduler.updateOpID &+= 1
         let opID = updateScheduler.updateOpID
-        let proxyPort = snapshot.proxy_port
         updateProgress.fraction = 0.0
         updatePhase = .downloading(info, 0.0)
         AppUpdateOverlayState.shared.present()
         updateScheduler.activeUpdateTask = Task.detached(priority: .userInitiated) {
             let resolved: AppUpdateInfo
             do {
-                guard let latest = try await GitHubUpdater.checkLatestRelease(proxyPort: proxyPort) else {
+                let result = try await GitHubUpdater.checkLatestRelease(route: route)
+                guard await MainActor.run(body: { self.updateRoute == route && opID == self.updateScheduler.updateOpID }) else {
+                    throw GitHubUpdater.UpdateError.routeChanged
+                }
+                guard let latest = result else {
                     await MainActor.run {
-                        self.recordSuccessfulUpdateCheck()
                         guard opID == self.updateScheduler.updateOpID else { return }
+                        self.recordSuccessfulUpdateCheck()
                         self.updatePhase = .upToDate(AppReleaseConfig.shortDisplayVersion)
                         self.scheduleUpToDateReset()
                         AppUpdateOverlayState.shared.dismiss()
@@ -196,8 +220,8 @@ extension ShieldViewModel {
                 }
                 resolved = latest
                 await MainActor.run {
-                    self.recordSuccessfulUpdateCheck()
                     guard opID == self.updateScheduler.updateOpID else { return }
+                    self.recordSuccessfulUpdateCheck()
                     self.updateScheduler.lastAttemptedUpdate = latest
                     if latest.version != info.version {
                         self.dismissedUpdateVersion = nil
@@ -206,36 +230,38 @@ extension ShieldViewModel {
                     self.updatePhase = .downloading(latest, 0.0)
                 }
             } catch {
-                // Keep previously discovered release info only when pre-install metadata refresh hits a transient network error.
-                resolved = info
+                await MainActor.run {
+                    guard opID == self.updateScheduler.updateOpID else { return }
+                    let message = (error as? LocalizedError)?.errorDescription ?? "无法确认最新版本，请检查防护线路后重试"
+                    self.updatePhase = .failed(message)
+                    self.showToast(message)
+                }
+                return
             }
             if resolved.zipDownloadURL == nil {
                 await MainActor.run {
                     guard opID == self.updateScheduler.updateOpID else { return }
                     self.updatePhase = .available(resolved)
                     AppUpdateOverlayState.shared.dismiss()
-                    if GitHubUpdater.isTrustedGitHubURL(resolved.htmlURL) {
-                        NSWorkspace.shared.open(resolved.htmlURL)
-                    }
+                    self.showToast("本版需手动核验，请点击「前往下载」打开发布页")
                 }
                 return
             }
             do {
                 try await GitHubUpdater.downloadAndInstall(
                     info: resolved,
-                    proxyPort: proxyPort,
+                    route: route,
+                    routeIsCurrent: { self.updateRoute == route && opID == self.updateScheduler.updateOpID },
                     onProgress: { progress in
                         Task { @MainActor in
                             guard opID == self.updateScheduler.updateOpID else { return }
-                            self.updateProgress.fraction = progress
-                            if case .installing = self.updatePhase, progress == 0 {
-                                self.updatePhase = .downloading(resolved, 0)
-                            }
+                            guard case .downloading = self.updatePhase else { return }
+                            self.updateProgress.fraction = max(self.updateProgress.fraction, progress)
                         }
                     },
                     onStage: { stage in
                         Task { @MainActor in
-                            guard opID == self.updateScheduler.updateOpID else { return }
+                            guard opID == self.updateScheduler.updateOpID, self.updatePhase.isBusy else { return }
                             self.updateProgress.fraction = 1.0
                             self.updatePhase = .installing(resolved, stage)
                         }
@@ -253,7 +279,7 @@ extension ShieldViewModel {
             } catch {
                 await MainActor.run {
                     guard opID == self.updateScheduler.updateOpID else { return }
-                    let msg = (error as? LocalizedError)?.errorDescription ?? "更新失败：\(error.localizedDescription)"
+                    let msg = (error as? GitHubUpdater.UpdateError)?.errorDescription ?? "更新失败，请检查防护线路和磁盘空间后重试"
                     self.updatePhase = .failed(msg)
                     self.showToast(msg)
                 }

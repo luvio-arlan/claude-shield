@@ -76,7 +76,7 @@ pub unsafe extern "C" fn claude_shield_gate_daemon_control_json(
         let out = match act {
             "start" => ensure_gate_daemon_started(&cfg),
             "status" | "status_brief" => Ok(query_gate_status_brief(&cfg)),
-            "open" | "resume" | "open_auto" | "open_switch" | "verify_now"
+            "open" | "resume" | "resume_manual" | "open_auto" | "open_switch" | "verify_now"
             | "freeze" | "freeze_sleep" | "freeze_if_open"
             | "trip" | "trip_drift" | "trip_if_open" | "trip_switch"
             | "pause" | "pause_switch" | "reload" | "shutdown" => send_gate_control(&cfg, act, rsn),

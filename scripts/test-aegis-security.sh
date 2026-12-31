@@ -38,6 +38,12 @@ import WebKit
             precondition(!AegisTab.isPrivateOrLoopbackHost(pub), "must allow public host: \(pub)")
         }
 
+        precondition(AegisTab.canAutoSave(URL(string: "https://example.com/docs")!))
+        for blocked in ["https://example.com/%6cogin", "https://example.com/auth/session",
+                        "https://example.com/?value", "https://example.com/#fragment",
+                        "https://guest:secret@example.com", "http://192.168.1.1", "file:///tmp/file"] {
+            precondition(!AegisTab.canAutoSave(URL(string: blocked)!))
+        }
         // 2) Canonical private URL key matches typed `http://localhost:3000` with WebKit's `http://localhost:3000/`.
         let typed = URL(string: "http://LOCALHOST:3000")!
         let normalized = URL(string: "http://localhost:3000/")!

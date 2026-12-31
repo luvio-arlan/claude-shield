@@ -80,7 +80,7 @@ struct AppUpdateView: View {
 
     private var subtitleText: String {
         switch effectivePhase {
-        case .checking, .downloading, .idle: return "更新期间防护网关与规则持续运行，Claude 不会中断"
+        case .checking, .downloading, .idle: return "通过本地闸门下载，安装时会重启防护服务。请先保存工作。"
         case .installing(_, let stage): return stage
         case .upToDate(let v): return "当前版本 \(v) 已为最新正式版"
         case .failed(let message): return message

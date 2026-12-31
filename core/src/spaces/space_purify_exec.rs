@@ -15,7 +15,7 @@ use crate::config::ShieldConfig;
 use crate::desktop_locale::ensure_desktop_locale_pin_fresh;
 use crate::fs_atomic::{ensure_dir_private, write_atomic};
 use crate::gate_ipc::send_gate_control;
-use crate::profiles::{load_profiles, rotate_profile_store_uuid};
+use crate::profiles::{strict_active_profile, rotate_profile_store_uuid};
 use crate::shield_events::{self, now_ts};
 use crate::space_purify::{
     allowed_roots_for_profile, claude_json_backup_paths, enqueue_pending_webkit_purge,
@@ -53,6 +53,10 @@ fn preflight_failure(id: &str, name: &str, stage: &str, message: String, mut ste
 }
 
 pub fn execute_space_purify(cfg: &ShieldConfig, opts: &PurifyOptions) -> PurifyExecutionReport {
+    execute_checked(cfg, opts, None)
+}
+
+fn execute_checked(cfg: &ShieldConfig, opts: &PurifyOptions, review: Option<&bridge::Review>) -> PurifyExecutionReport {
     let abort = |message| preflight_failure(&opts.profile_id, "空间净尘", "recovery", message, Vec::new());
     let _route = match crate::space_switch::acquire_route_op_lock(cfg) {
         Ok(lock) => lock,
@@ -75,7 +79,13 @@ pub fn execute_space_purify(cfg: &ShieldConfig, opts: &PurifyOptions) -> PurifyE
         Ok(profile) => profile,
         Err(e) => return preflight_failure(opts.profile_id.trim(), "未知空间", "profile", e, Vec::new()),
     };
-    let is_active_space = profile.id == load_profiles(cfg).active_profile_id;
+    if review.is_some_and(|r| !r.matches(&profile)) {
+        return abort("空间已变化，已取消清理，请重新扫描。".into());
+    }
+    let is_active_space = match strict_active_profile(cfg) {
+        Ok(p) => p.id == profile.id,
+        Err(e) => return abort(e),
+    };
     let allowed_roots = allowed_roots_for_profile(cfg, &profile);
     let before = scan_space_traces(cfg, Some(&profile.id));
 
@@ -105,14 +115,13 @@ pub fn execute_space_purify(cfg: &ShieldConfig, opts: &PurifyOptions) -> PurifyE
     }
     let needs_quiescence = is_real_home(cfg) && (is_active_space || profile.is_primary);
     let gate_paused = if needs_quiescence {
-        let running = crate::gate_ipc::query_gate_status_brief(cfg).running;
         match send_gate_control(cfg, "pause_switch", Some(PAUSE_REASON)) {
-            Ok(_) => true,
-            Err(e) if running => {
+            Ok(st) if st.running && st.mode == "paused" && st.reason.as_deref() == Some(PAUSE_REASON) => true,
+            Err(_) if !cfg.is_ip_configured() && matches!(cfg.gate_socket_path().try_exists(), Ok(false)) => false,
+            _ => {
                 let _ = clear_inflight(cfg);
-                return preflight_failure(&profile.id, &profile.name, "gate", format!("无法暂停闸门：{e}"), steps);
+                return preflight_failure(&profile.id, &profile.name, "gate", "未确认保护闸门暂停，已取消清理。".into(), steps);
             }
-            Err(_) => false,
         }
     } else { false };
     steps.push(PurifyStepResult {
@@ -121,9 +130,9 @@ pub fn execute_space_purify(cfg: &ShieldConfig, opts: &PurifyOptions) -> PurifyE
         detail: if !is_active_space && !profile.is_primary {
             "目标为非活跃独立空间，无需中断当前正在使用的通道".to_string()
         } else if gate_paused {
-            "已暂时隔离 Claude 通道，净尘期间零后台上报".to_string()
+            "已暂停受保护的连接，清理后将重新核验出口".to_string()
         } else {
-            "闸门当前未运行，已直接进入离线净尘".to_string()
+            "本机尚未配置保护闸门，仅处理本地数据".to_string()
         },
         ok: true,
         freed_bytes: 0,
@@ -342,10 +351,10 @@ pub fn execute_space_purify(cfg: &ShieldConfig, opts: &PurifyOptions) -> PurifyE
     );
 
     let summary = if verified_clean && post_scan.env_warnings.is_empty() {
-        format!("「{}」本机空间已澄明（0 残留），下一步请切换全新出口 IP", profile.name)
+        format!("「{}」本地清理已复查，请在使用前核验出口", profile.name)
     } else if verified_clean {
         format!(
-            "「{}」受控空间已净零，另有 {} 处 Shell 环境变量需手动移除",
+            "「{}」已复查，另有 {} 处 Shell 环境变量需手动核对",
             profile.name,
             post_scan.env_warnings.len()
         )
@@ -760,28 +769,9 @@ fn run_aegis_headless_purge(cfg: &ShieldConfig, old_uuid: &str) -> bool {
     false
 }
 
-/// Unified FFI action dispatcher mirrored by `claude_shield_purify_json`.
-pub fn dispatch_ffi(cfg: &ShieldConfig, action: &str, args: [Option<&str>; 3]) -> Option<String> {
-    match action {
-        "scan" => serde_json::to_string(&scan_space_traces(cfg, args[0])).ok(),
-        "exec" => {
-            let parse_flag = |s: Option<&str>| !matches!(s, Some("0") | Some("false"));
-            let opts = PurifyOptions {
-                profile_id: args[0].unwrap_or("").to_string(),
-                preserve_cli_assets: parse_flag(args[1]),
-                preserve_aegis_bookmarks: parse_flag(args[2]),
-            };
-            serde_json::to_string(&execute_space_purify(cfg, &opts)).ok()
-        }
-        "webkit_queue" => {
-            if let Some(done) = args[0] {
-                remove_pending_webkit_purge(cfg, done).ok()?;
-            }
-            serde_json::to_string(&crate::space_purify::read_webkit_queue(cfg).ok()?).ok()
-        }
-        _ => None,
-    }
-}
+#[path = "space_purify_bridge.rs"]
+mod bridge;
+pub use bridge::dispatch_ffi;
 
 fn residual_hint(category: &str) -> String {
     match category {

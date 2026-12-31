@@ -265,7 +265,7 @@ pub async fn relocate_gate_port_on_conflict(
     let updated = persist_relocated_gate_port(cfg, new_port).map_err(|_| bind_err)?;
     eprintln!(
         "[{}] ⚠️ 本地保护端口 127.0.0.1:{} 已被其他程序占用，已自动切换至 127.0.0.1:{}",
-        chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+        crate::local_time::local_timestamp(),
         cfg.gate_port,
         new_port
     );

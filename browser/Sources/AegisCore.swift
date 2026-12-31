@@ -55,7 +55,11 @@ struct AegisGateStateModel: Codable, Sendable {
     let upstream_port: Int
     let cooldown_remaining_secs: UInt32?
 
-    var isOpen: Bool { running && mode == "open" }
+    let core_version: String?
+    let upstream_failing: Bool?
+
+    var compatible: Bool { core_version == AppReleaseConfig.currentVersion }
+    var isOpen: Bool { running && compatible && upstream_failing != true && mode == "open" }
     /// Automatic cuts that a passed exit verification may lift (never a manual `paused`).
     var isAutoCut: Bool { running && (mode == "frozen_sleep" || mode == "tripped_drift") }
 }
@@ -113,8 +117,12 @@ enum AegisCore {
         }
     }
 
-    static func drainInbox() -> [URL] {
-        let raw = decode(claude_shield_aegis_drain_inbox_json(), as: [String].self) ?? []
+    static func drainInbox(for identity: AegisIdentityModel) -> [URL] {
+        let raw = identity.profile_id.withCString { profile in
+            identity.store_uuid.withCString { store in
+                decode(claude_shield_aegis_drain_profile_inbox_json(profile, store), as: [String].self) ?? []
+            }
+        }
         return raw.compactMap { URL(string: $0) }
     }
 

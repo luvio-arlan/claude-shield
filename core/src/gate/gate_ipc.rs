@@ -131,7 +131,7 @@ pub struct GateControlResponse {
 
 #[cfg(unix)]
 fn exchange(mut stream: UnixStream, req: &GateControlRequest) -> Result<GateControlResponse, String> {
-    let read_timeout = if matches!(req.cmd.as_str(), "open" | "resume" | "open_auto" | "open_switch" | "verify_now") {
+    let read_timeout = if matches!(req.cmd.as_str(), "open" | "resume" | "resume_manual" | "open_auto" | "open_switch" | "verify_now") {
         Duration::from_millis(9000)
     } else {
         Duration::from_millis(800)

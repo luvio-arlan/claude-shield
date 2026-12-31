@@ -43,9 +43,16 @@ extension ShieldDashboardView {
                         VStack(alignment: .leading, spacing: 4) { exitAddresses }
                     }
 
-                    ShieldLastNodeSwitchLine(store: events, palette: palette)
+                    if let process = vm.snapshot.unprotectedProcessName {
+                        Text("请先保存工作，退出" + process + "，再从受保护入口启动。")
+                            .font(ShieldType.captionMedium)
+                            .foregroundColor(palette.dangerRed)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        ShieldLastNodeSwitchLine(store: events, palette: palette)
+                    }
 
-                    if !vm.snapshot.isSafe, vm.networkPhase == .steady, !vm.isRetryingTransientProbe,
+                    if vm.gateStatus?.mode != "paused", !vm.snapshot.isSafe, vm.networkPhase == .steady, !vm.isRetryingTransientProbe,
                        let active = vm.profileStore?.activeProfile,
                        let boundNode = active.mihomo_node, !boundNode.isEmpty,
                        active.mihomo_group?.isEmpty == false {
@@ -95,7 +102,7 @@ extension ShieldDashboardView {
                         }
                         if vm.canManualVerifyGate {
                             ShieldSecondaryButton(
-                                title: vm.liveExit.manualCheckPending ? "核验中…" : "立即核验",
+                                title: vm.manualVerificationTitle,
                                 icon: "bolt.fill",
                                 isLoading: vm.liveExit.manualCheckPending,
                                 isEnabled: !vm.liveExit.adoptPending,
@@ -176,9 +183,10 @@ extension ShieldDashboardView {
                     .strokeBorder(accentColor.opacity(isDark ? 0.28 : 0.22), lineWidth: 0.9)
             )
 
-            ServiceRouteDetails(snapshot: vm.snapshot, palette: palette, showsSafe: vm.showsSafe)
+            ServiceRouteDetails(snapshot: vm.snapshot, palette: palette, showsSafe: vm.showsSafe,
+                                hasCurrentRoute: vm.hasCurrentRoute)
 
-            if vm.snapshot.apiOK && vm.snapshot.tunOK && vm.snapshot.edgeOK {
+            if vm.exitReady && vm.snapshot.apiOK && vm.snapshot.tunOK && vm.snapshot.edgeOK {
                 ShieldLatencyAreaCard(metrics: vm.snapshot.api_latency, palette: palette)
             }
 
@@ -199,7 +207,7 @@ extension ShieldDashboardView {
                 dashboardToggleCard(
                     icon: "bolt.shield.fill",
                     title: "唤醒与异常处理",
-                    subtitle: "出口异常时瞬间断网，并立即关闭 Claude",
+                    subtitle: "确认出口异常后，自动关闭受影响的 Claude 进程",
                     isOn: vm.autoKillOnBreach
                 ) {
                     withAnimation(ShieldMotion.snappySpring) {
@@ -250,12 +258,12 @@ extension ShieldDashboardView {
 
     @ViewBuilder private var exitAddresses: some View {
         let observed = vm.showsSafe ? nil : vm.effectiveObservedDriftIP
-        Text(verbatim: (observed == nil ? "" : "绑定  ") + vm.snapshot.expected_ip)
+        Text(verbatim: (observed == nil && vm.hasCurrentRoute ? "" : "绑定  ") + vm.snapshot.expected_ip)
             .font(ShieldType.monoBody).foregroundColor(inkPrimary).textSelection(.enabled)
         if let observed {
             Text(verbatim: "观测  " + observed)
                 .font(ShieldType.monoBody).foregroundColor(accentColor).textSelection(.enabled)
-        } else if let location = vm.snapshot.claude_edge.locationLabel {
+        } else if vm.hasCurrentRoute, let location = vm.snapshot.claude_edge.locationLabel {
             Text(location).font(ShieldType.monoCaption).foregroundColor(labelColor)
         }
     }

@@ -69,7 +69,7 @@ impl GateVerifierConfig {
 
 #[derive(Debug, Clone)]
 pub struct VerifiedExit {
-    pub(crate) verified_utun: crate::vpn::Route,
+    pub(crate) route: VerifiedRoute,
     pub exit_ip: String,
     pub expected_ip: String,
     pub loc: Option<String>,
@@ -215,6 +215,83 @@ fn capture_backend_snapshot(
     (info, listener)
 }
 
+/// Capture all routing evidence at verification time. A later sample (even the
+/// supervisor's first one) must never silently become the approved route.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct VerifiedRoute {
+    pub(crate) utun: crate::vpn::Route,
+    topology: crate::vpn::Route,
+    listener: Option<BackendListenerIdentity>,
+    mihomo: Option<MihomoBaseline>,
+    group: Option<String>,
+    node: Option<String>,
+    profile_id: String,
+    store: String,
+    expected_ip: String,
+    port: u16,
+    gate_port: u16,
+}
+
+impl VerifiedRoute {
+    pub(crate) fn change_reason(&self, next: &Self) -> Option<&'static str> {
+        if self.utun != next.utun { return Some("utun_changed"); }
+        if self.topology != next.topology { return Some("network_changed"); }
+        if self.port != next.port || self.listener != next.listener { return Some("backend_restart"); }
+        if self.mihomo.is_some() && next.mihomo.is_none() { return Some("network_unverified"); }
+        (self != next).then_some("route_changed")
+    }
+}
+
+struct RestoreSnapshot {
+    cfg: ShieldConfig,
+    control: Option<MihomoControlState>,
+    backend: ProxyBackendInfo,
+    route: VerifiedRoute,
+}
+
+// Profile files, optional controller reads and listener inspection must not block TCP resets.
+async fn capture_route(
+    verifier: &GateVerifierConfig,
+    port: u16,
+    active: bool,
+) -> Result<RestoreSnapshot, Box<ExitVerifyFailure>> {
+    let v = verifier.clone();
+    tokio::task::spawn_blocking(move || {
+        let cfg = v.fresh_config();
+        if cfg.proxy_port != port { return None; }
+        let profile = crate::profiles::strict_active_profile(&cfg).ok()?;
+        let group = profile.mihomo_group.as_deref();
+        let control = bound_control_state(&cfg, v.mihomo_override.as_ref(), active).ok()?;
+        let (backend, listener) = capture_backend_snapshot(port, control.as_ref(), group);
+        let (utun, topology) = v.snapshot_interfaces();
+        let route = VerifiedRoute {
+            utun, topology, listener,
+            mihomo: control.as_ref().map(|state| MihomoBaseline {
+                mode: state.mode.clone(),
+                chain: active_mihomo_chain(state, group),
+            }),
+            group: profile.mihomo_group,
+            node: profile.mihomo_node,
+            profile_id: profile.id,
+            store: profile.store_uuid,
+            expected_ip: cfg.expected_ip.clone(),
+            port,
+            gate_port: cfg.gate_port,
+        };
+        Some(RestoreSnapshot { cfg, control, backend, route })
+    })
+    .await.ok().flatten()
+    .ok_or_else(|| {
+        Box::new(ExitVerifyFailure {
+            reason: "network_unverified",
+            observed_exit_ip: None,
+            expected_ip: None,
+            backend: port_only_backend(port, None),
+            message: "无法读取网络状态，保持关闭".into(),
+        })
+    })
+}
+
 #[path = "gate_restore.rs"]
 mod restore;
 pub use restore::{observe_exit_ip_after_trip, verify_exit_for_restore};
@@ -232,21 +309,9 @@ pub async fn record_leak_blocked_for_peer(
     let gate_port = rt.gate_port();
     let fallback_peer = |addr: SocketAddr| SourceProcessInfo { pid: 0, process: "unknown".into(), peer_addr: Some(addr.to_string()) };
     let source = match peer_addr {
-        Some(addr) => match rt.peer_lookup_sem().try_acquire() {
-            Ok(_permit) => {
-                let client_port = addr.port();
-                tokio::time::timeout(
-                    PEER_LOOKUP_TIMEOUT,
-                    tokio::task::spawn_blocking(move || lookup_tcp_client_process(client_port, gate_port, Some(addr))),
-                )
-                .await
-                .ok()
-                .and_then(|r| r.ok())
-                .flatten()
-                .or_else(|| Some(fallback_peer(addr)))
-            }
-            Err(_) => Some(fallback_peer(addr)),
-        },
+        Some(addr) => crate::gate_audit::lookup_peer(rt.peer_lookup_sem(), PEER_LOOKUP_TIMEOUT, move || {
+            lookup_tcp_client_process(addr.port(), gate_port, Some(addr))
+        }).await.or_else(|| Some(fallback_peer(addr))),
         None => None,
     };
     rt.audit_ring().record_leak_blocked(reason.as_deref(), target, protocol, source);
@@ -298,11 +363,7 @@ pub(crate) async fn tcp_port_reachable(port: u16) -> bool {
 }
 
 struct OpenBaseline {
-    upstream_port: u16,
-    listener: Option<BackendListenerIdentity>,
-    utun: BTreeMap<String, Vec<Ipv4Addr>>,
-    topology: BTreeMap<String, Vec<Ipv4Addr>>,
-    mihomo: Option<MihomoBaseline>,
+    route: VerifiedRoute,
     exit: Option<ExitFingerprint>,
     last_sentinel_check: Instant,
 }
@@ -345,36 +406,6 @@ pub(crate) async fn trip_from_supervisor_observed(
     trip_from_supervisor(rt, verifier, expected_seq, reason, upstream_port, backend, observed).await;
 }
 
-struct SupervisorSample {
-    bound_group: Option<String>,
-    expected_ip: Option<String>,
-    utun: BTreeMap<String, Vec<Ipv4Addr>>,
-    topology: BTreeMap<String, Vec<Ipv4Addr>>,
-    mihomo: Option<mihomo_ctl::MihomoControlState>,
-    control_failed: bool,
-    backend: ProxyBackendInfo,
-    listener: Option<BackendListenerIdentity>,
-}
-
-async fn sample_supervisor_state(verifier: &Arc<GateVerifierConfig>, upstream_port: u16, active_tunnels: usize) -> SupervisorSample {
-    let (ctl_override, v_utun) = (verifier.mihomo_override.clone(), Arc::clone(verifier));
-    tokio::task::spawn_blocking(move || {
-        let cfg_snap = v_utun.fresh_config();
-        let bg_snap = active_profile(&cfg_snap).mihomo_group;
-        let expected_ip = (cfg_snap.is_ip_configured() && cfg_snap.proxy_port == upstream_port)
-            .then_some(cfg_snap.expected_ip.clone());
-        let (utun, topology) = v_utun.snapshot_interfaces();
-        let state = if upstream_port == 0 { Ok(None) } else { bound_control_state(&cfg_snap, ctl_override.as_ref(), active_tunnels > 0) };
-        let control_failed = state.is_err();
-        let m = state.ok().flatten();
-        let (backend, listener) = capture_backend_snapshot(upstream_port, m.as_ref(), bg_snap.as_deref());
-        SupervisorSample { bound_group: bg_snap, expected_ip, utun, topology, mihomo: m, control_failed, backend, listener }
-    }).await.unwrap_or_else(|_| SupervisorSample {
-        bound_group: None, expected_ip: None, utun: BTreeMap::new(), topology: BTreeMap::new(),
-        mihomo: None, control_failed: true, backend: port_only_backend(upstream_port, None), listener: None,
-    })
-}
-
 /// Spawn the event-driven, proxy-agnostic fail-closed supervisor inside `gate-daemon`.
 pub fn spawn_gate_supervisor(
     rt: Arc<GateRuntime>,
@@ -415,76 +446,32 @@ pub fn spawn_gate_supervisor(
             reverify_attempt = 0;
 
             let active_tunnels = rt.active_tunnels();
-            let sample = sample_supervisor_state(&verifier, upstream_port, active_tunnels).await;
+            let sample = match capture_route(&verifier, upstream_port, active_tunnels > 0).await {
+                Ok(sample) => sample,
+                Err(fail) => {
+                    trip_from_supervisor(&rt, &verifier, Some(open_seq), fail.reason, upstream_port, fail.backend, None).await;
+                    continue;
+                }
+            };
             if rt.current_mode_seq() != open_seq {
                 baseline = None;
                 continue;
             }
-            if rt.utun_changed_since_open(&sample.utun) {
-                trip_from_supervisor(&rt, &verifier, Some(open_seq), "utun_changed", upstream_port, sample.backend, None).await;
+            let policy_error = sample.control.as_ref().and_then(|state| {
+                check_mihomo_violation(state, sample.route.group.as_deref(), None)
+            });
+            let reason = policy_error
+                .or_else(|| (!sample.cfg.is_ip_configured()).then_some("unknown_exit"))
+                .or_else(|| rt.route_change_reason(&sample.route))
+                .or_else(|| baseline.as_ref().and_then(|b| b.route.change_reason(&sample.route)));
+            if let Some(reason) = reason {
+                trip_from_supervisor(&rt, &verifier, Some(open_seq), reason, upstream_port, sample.backend, None).await;
                 continue;
-            }
-            if sample.expected_ip.is_none() {
-                trip_from_supervisor(&rt, &verifier, Some(open_seq), "unknown_exit", upstream_port, sample.backend, None).await;
-                continue;
-            }
-
-            if sample.control_failed || (sample.mihomo.is_none() && baseline.as_ref().is_some_and(|b| b.mihomo.is_some())) {
-                trip_from_supervisor(&rt, &verifier, Some(open_seq), "network_unverified", upstream_port, sample.backend, None).await;
-                baseline = None;
-                sentinel.reset();
-                continue;
-            }
-            if let Some(ref state) = sample.mihomo {
-                let prev_m = baseline.as_ref().and_then(|b| b.mihomo.as_ref());
-                if let Some(reason) = check_mihomo_violation(state, sample.bound_group.as_deref(), prev_m) {
-                    trip_from_supervisor(&rt, &verifier, Some(open_seq), reason, upstream_port, sample.backend, None).await;
-                    baseline = None;
-                    sentinel.reset();
-                    continue;
-                }
             }
 
             if let Some(ref mut prev) = baseline {
-                if prev.mihomo.is_none() && sample.mihomo.is_some() {
-                    trip_from_supervisor(&rt, &verifier, Some(open_seq), "route_changed", upstream_port, sample.backend, None).await;
-                    baseline = None;
-                    sentinel.reset();
-                    continue;
-                }
-                if prev.exit.as_ref().is_some_and(|e| Some(&e.claude_ip) != sample.expected_ip.as_ref()) {
-                    trip_from_supervisor(&rt, &verifier, Some(open_seq), "route_changed", upstream_port, sample.backend, None).await;
-                    baseline = None;
-                    sentinel.reset();
-                    continue;
-                }
-                if prev.upstream_port != upstream_port {
-                    trip_from_supervisor(&rt, &verifier, Some(open_seq), "backend_restart", upstream_port, sample.backend, None).await;
-                    baseline = None;
-                    sentinel.reset();
-                    continue;
-                }
-                if sample.utun != prev.utun {
-                    trip_from_supervisor(&rt, &verifier, Some(open_seq), "utun_changed", upstream_port, sample.backend, None).await;
-                    baseline = None;
-                    sentinel.reset();
-                    continue;
-                }
-                if sample.topology != prev.topology {
-                    trip_from_supervisor(&rt, &verifier, Some(open_seq), "network_changed", upstream_port, sample.backend, None).await;
-                    baseline = None;
-                    sentinel.reset();
-                    continue;
-                }
-                let backend_broken = match (&prev.listener, &sample.listener) {
-                    (Some(a), Some(b)) => {
-                        if a != b { true }
-                        else if a.socket_id == 0 { !tcp_port_reachable(upstream_port).await }
-                        else { false }
-                    }
-                    (Some(_), None) => true,
-                    (None, _) => !tcp_port_reachable(upstream_port).await,
-                };
+                let backend_broken = sample.route.listener.as_ref().is_none_or(|l| l.socket_id == 0)
+                    && !tcp_port_reachable(upstream_port).await;
                 if backend_broken {
                     trip_from_supervisor(&rt, &verifier, Some(open_seq), "backend_restart", upstream_port, sample.backend, None).await;
                     baseline = None;
@@ -498,36 +485,35 @@ pub fn spawn_gate_supervisor(
                     || prev.exit.is_none()
                     || prev.last_sentinel_check.elapsed() >= cadence;
                 if due {
-                    if let Some(ref exp_ip) = sample.expected_ip {
-                        let has_tun = !sample.utun.is_empty();
-                        let lease_epoch = crate::exit_lease::current_lease_epoch();
-                        let observed_at = crate::exit_lease::current_unix_ms();
-                        let probe_verdict = tokio::select! {
-                            biased;
-                            _ = shutdown_rx.changed() => { if *shutdown_rx.borrow() { break; } None }
-                            _ = cuts.changed() => None,
-                            _ = wake.notified() => { rt.anomaly().request_reverify(); None }
-                            v = sentinel.verify_live(&verifier, upstream_port, exp_ip, has_tun, prev.exit.as_ref()) => Some(v),
-                        };
-                        match probe_verdict {
-                            Some(SentinelVerdict::Ok { loc, colo, fingerprint, .. }) => {
-                                if !rt.mark_verified_if_open(open_seq) { continue; }
-                                prev.exit = Some(fingerprint);
-                                prev.last_sentinel_check = Instant::now();
-                                refresh_lease_async(&verifier, exp_ip, upstream_port, lease_epoch, observed_at, loc, colo).await;
-                            }
-                            Some(SentinelVerdict::Trip { reason, observed_ip }) => {
-                                trip_from_supervisor(&rt, &verifier, Some(open_seq), reason, upstream_port, sample.backend, observed_ip).await;
-                                baseline = None;
-                                sentinel.reset();
-                                continue;
-                            }
-                            None => continue,
+                    let exp_ip = &sample.cfg.expected_ip;
+                    let has_tun = !sample.route.utun.is_empty();
+                    let lease_epoch = crate::exit_lease::current_lease_epoch();
+                    let observed_at = crate::exit_lease::current_unix_ms();
+                    let probe_verdict = tokio::select! {
+                        biased;
+                        _ = shutdown_rx.changed() => { if *shutdown_rx.borrow() { break; } None }
+                        _ = cuts.changed() => None,
+                        _ = wake.notified() => { rt.anomaly().request_reverify(); None }
+                        v = sentinel.verify_live(&verifier, upstream_port, exp_ip, has_tun, prev.exit.as_ref()) => Some(v),
+                    };
+                    match probe_verdict {
+                        Some(SentinelVerdict::Ok { loc, colo, fingerprint, .. }) => {
+                            if !rt.mark_verified_if_open(open_seq) { continue; }
+                            prev.exit = Some(fingerprint);
+                            prev.last_sentinel_check = Instant::now();
+                            refresh_lease_async(&verifier, exp_ip, upstream_port, lease_epoch, observed_at, loc, colo).await;
                         }
+                        Some(SentinelVerdict::Trip { reason, observed_ip }) => {
+                            trip_from_supervisor(&rt, &verifier, Some(open_seq), reason, upstream_port, sample.backend, observed_ip).await;
+                            baseline = None;
+                            sentinel.reset();
+                            continue;
+                        }
+                        None => continue,
                     }
                 }
             } else {
-                let reachable = sample.listener.as_ref().is_some_and(|l| l.socket_id != 0)
+                let reachable = sample.route.listener.as_ref().is_some_and(|l| l.socket_id != 0)
                     || tcp_port_reachable(upstream_port).await;
                 if !reachable {
                     trip_from_supervisor(&rt, &verifier, Some(open_seq), "backend_restart", upstream_port, sample.backend, None).await;
@@ -535,17 +521,9 @@ pub fn spawn_gate_supervisor(
                     sentinel.reset();
                     continue;
                 }
-                if let Some(ref p) = pump { p.watch_pid(sample.listener.as_ref().map(|l| l.pid)); }
-                let mihomo_base = sample.mihomo.as_ref().map(|s| MihomoBaseline {
-                    mode: s.mode.to_owned(),
-                    chain: active_mihomo_chain(s, sample.bound_group.as_deref()),
-                });
+                if let Some(ref p) = pump { p.watch_pid(sample.route.listener.as_ref().map(|l| l.pid)); }
                 baseline = Some(OpenBaseline {
-                    upstream_port,
-                    listener: sample.listener,
-                    utun: sample.utun,
-                    topology: sample.topology,
-                    mihomo: mihomo_base,
+                    route: sample.route,
                     exit: None,
                     last_sentinel_check: Instant::now(),
                 });
@@ -612,19 +590,24 @@ pub async fn apply_ipc_open(
     if refuse_paused && rt.fast_control().0 == GateMode::Paused {
         return (false, Some("已暂停，未更改保护状态".into()), Ok(()));
     }
-    let owned_seq = if req.cmd == "open_switch" {
+    let owned_seq = if req.cmd == "resume_manual" {
+        let Some(seq) = rt.manual_pause_seq(req.reason.as_deref()) else {
+            return (false, Some("暂停状态已变化，请重新确认".into()), Ok(()));
+        };
+        Some(seq)
+    } else if req.cmd == "open_switch" {
         let Some(seq) = req.reason.as_deref().and_then(|owner| rt.owned_pause_seq(owner)) else {
             return (false, Some("暂停状态已变化，未自动恢复".into()), Ok(()));
         };
         Some(seq)
     } else { None };
     match verify_before_ipc_open(rt, req.upstream_port, is_auto).await {
-        Ok(Some((seq, target_port, v, verified))) => match rt.open_with_route(owned_seq.or(Some(seq)), refuse_paused, Some(target_port), req.telemetry_block_enabled, Some(verified.verified_utun.clone())).await {
+        Ok(Some((seq, target_port, v, verified))) => match rt.open_with_route(owned_seq.or(Some(seq)), refuse_paused, Some(target_port), req.telemetry_block_enabled, Some(verified.route.clone())).await {
             Ok(true) => {
                 if !is_auto { rt.flap_guard().clear_cooldown(); }
                 let rt_c = Arc::clone(rt);
                 let v_c = Arc::clone(&v);
-                let reason_c = req.reason.clone();
+                let reason_c = if req.cmd == "resume_manual" { Some("manual_resume".to_string()) } else { req.reason.clone() };
                 let _ = tokio::task::spawn_blocking(move || commit_verified_restore(&rt_c, &v_c, verified, reason_c.as_deref())).await;
                 (true, None, Ok(()))
             }
@@ -634,6 +617,7 @@ pub async fn apply_ipc_open(
             }
             Err(e) => (true, None, Err(e)),
         },
+        Ok(None) if req.cmd == "resume_manual" => (false, Some("出口核验服务不可用".into()), Ok(())),
         Ok(None) if refuse_paused => match rt.try_open_auto_async(req.upstream_port, req.telemetry_block_enabled).await {
             Ok(true) => (true, None, Ok(())),
             Ok(false) => (false, Some("断线保护当前处于暂停或已切换状态，未自动恢复".to_string()), Ok(())),

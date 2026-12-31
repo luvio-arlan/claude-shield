@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 @main struct GateUpdateTests {
     static func main() throws {
@@ -105,8 +106,14 @@ import Foundation
         precondition(!blockedReport.apiVerified)
         let knownRisk = try purityWith(["dns_leak": true])
         let inconclusive = try purityWith(["purity_score": 90])
-        let resolved = try purityWith(["purity_score": 90, "dns_proxy": ["geo": "US", "leaked": false],
-                                       "dns_tun": ["geo": "US", "leaked": false]])
+        let resolver: [String: Any] = ["geo": "US", "ip": "1.1.1.1", "leaked": false]
+        let previousFormat = try purityWith(["dns_proxy": resolver, "dns_tun": resolver])
+        precondition(previousFormat.dnsStatus == .unverified)
+        let resolved = try purityWith(["purity_score": 90, "dns_verified": true,
+                                       "dns_proxy": resolver, "dns_tun": resolver])
+        precondition(resolved.dnsStatus == .clean)
+        let partialDNS = try purityWith(["dns_verified": true, "dns_proxy": resolver])
+        precondition(partialDNS.dnsStatus == .unverified)
         let retained = LaunchGuardContext.launchPurity(currentIP: warning.currentIP, cached: knownRisk,
             ignoringWarnings: false, recheck: true) { inconclusive }
         precondition(retained?.dns_leak == true, "An incomplete check must not clear known DNS leakage")
@@ -187,7 +194,7 @@ import Foundation
                        firewall(installed: true, active: true, verified: true, count: 0)] {
             precondition(broken.needsReactivation && !broken.isVerified)
             func score(_ pf: PfGuardStatusModel) -> Int {
-                ProtectionReadiness.score(ProtectionReadiness.build(.init(snapshot: .initial, pf: pf, aegis: nil,
+                ProtectionReadiness.score(ProtectionReadiness.build(.init(snapshot: .initial, hasCurrentRoute: false, pf: pf, aegis: nil,
                     systemURLRouterActive: false, firewallBusy: false, hideOriginalBusy: false)))
             }
             precondition(score(broken) + 1 == score(on))
@@ -246,12 +253,13 @@ import Foundation
         precondition(candidate.canAdoptRoute && !candidate.isSafe)
         let splitReport = try purityWith(["api_edge": bound])
         precondition(!splitReport.apiVerified && splitReport.serviceCheck.tone == .danger)
-        func gate(_ pid: Int, _ revision: Int, _ mode: String, cut: Int? = nil) throws -> ProxyGateStatusModel {
+        func gate(_ pid: Int, _ revision: Int, _ mode: String, cut: Int? = nil, reason: String? = nil) throws -> ProxyGateStatusModel {
             var values: [String: Any] = [
                 "running": true, "daemon_pid": pid, "status_revision": revision, "mode": mode,
                 "gate_port": 17897, "upstream_port": 7897, "active_tunnels": 0, "total_allowed": 0,
                 "blocked_telemetry": 0, "blocked_fail_closed": 0, "telemetry_block_enabled": true, "recent_audit": []
             ]
+            values["reason"] = reason
             if let cut {
                 values["cut_revision"] = cut
                 values["core_version"] = "test"
@@ -262,7 +270,18 @@ import Foundation
         let held = try gate(10, 2, "frozen_sleep", cut: 1)
         let opened = try gate(10, 3, "open", cut: 1)
         precondition(opened.reopensSameCut(held, version: "test"))
-        precondition(!opened.reopensSameCut(held, version: "old"))
+        do {
+            let paused = try gate(11, 7, "paused", cut: 4, reason: "manual_pause")
+            let manual = paused.recoveryRequest(version: "test")
+            precondition(manual?.action == "resume_manual" && manual?.reason == "11:4")
+            precondition(held.recoveryRequest(version: "test")?.action == "verify_now")
+            precondition(paused.recoveryRequest(version: "older") == nil)
+            for reason in ["space_switch", "space_purify", "node_switch", "space_probe"] {
+                let owned = try gate(11, 7, "paused", cut: 4, reason: reason)
+                precondition(owned.recoveryRequest(version: "test") == nil)
+            }
+            precondition(!opened.reopensSameCut(held, version: "old"))
+        }
         for invalid in try [gate(10, 4, "open", cut: 2), gate(11, 3, "open", cut: 1),
                             gate(10, 3, "open"), gate(10, 1, "open", cut: 1), gate(10, 3, "paused", cut: 1)] {
             precondition(!invalid.reopensSameCut(held, version: "test"))
@@ -292,6 +311,59 @@ import Foundation
             precondition(changed.signalsRouteChange(after: current) && !changed.signalsRouteChange(after: changed))
             precondition(changed.signalsRouteChange(after: current, adopting: true) == (reason != "binding_changed"))
         }
+        do {
+            func detected(_ reachable: Bool = true, matches: Bool = true, configured: Bool = false,
+                          tun: String = "192.0.2.1", api: String? = nil) throws -> DetectResultModel {
+                var fields: [String: Any] = [
+                    "proxy_port": 7897, "proxy_reachable": reachable, "tun_matches": matches,
+                    "exit_ip": "192.0.2.1", "tun_ip": tun, "already_configured": configured,
+                    "detected_tz": "UTC", "country_code": "US", "city": "", "isp": "",
+                    "claude_app_installed": false, "claude_app_hidden": false
+                ]
+                if let api { fields["api_edge"] = ["ip": api, "reachable": true, "loc": "US"] as [String: Any] }
+                return try decoder.decode(DetectResultModel.self, from: JSONSerialization.data(withJSONObject: fields))
+            }
+            for result in try [detected(false), detected(matches: false), detected(tun: "192.0.2.2"),
+                               detected(configured: true), detected(api: "192.0.2.2")] {
+                precondition(!result.canSuggestExit)
+            }
+            for result in try [detected(), detected(configured: true, api: "192.0.2.1")] {
+                precondition(result.canSuggestExit && result.exitCheckLabel.contains("一致"))
+            }
+        }
+        do {
+            let fm = FileManager.default
+            let directory = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try fm.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            defer { try? fm.removeItem(at: directory) }
+            let file = directory.appendingPathComponent("pending_patrol_notify.json")
+            let now = Date(timeIntervalSince1970: 10_000)
+            func claim() -> PatrolNotice? { PatrolNotice.claim(in: directory, now: now) }
+            let legacy = Data(#"{"unix_ts":9999,"title":"sensitive","body":"192.0.2.1","sound":"sensitive"}"#.utf8)
+            try legacy.write(to: file)
+            let notice = claim()!
+            precondition(!notice.title.contains("sensitive") && !notice.body.contains("192.0.2.1"))
+            precondition(notice.sound == nil && claim() == nil)
+            try Data(#"{"unix_ts":9999,"alerts":2,"repaired":1}"#.utf8).write(to: file)
+            let alert = claim()!
+            precondition(alert.body.contains("2 项") && alert.sound == "Sosumi")
+            for ts in [9099, 10001] {
+                try JSONSerialization.data(withJSONObject: ["unix_ts": ts]).write(to: file)
+                precondition(claim() == nil)
+            }
+            try Data(repeating: 65, count: 16_385).write(to: file)
+            precondition(claim() == nil)
+            let other = directory.appendingPathComponent("other")
+            try legacy.write(to: other)
+            try fm.createSymbolicLink(at: file, withDestinationURL: other)
+            precondition(claim() == nil && fm.fileExists(atPath: other.path))
+            try fm.removeItem(at: file)
+            precondition(mkfifo(file.path, 0o600) == 0)
+            precondition(claim() == nil)
+            try fm.removeItem(at: file)
+            try fm.createDirectory(at: file, withIntermediateDirectories: false)
+            precondition(claim() == nil && fm.fileExists(atPath: file.path))
+        }
         // One checklist drives both score and actions.
         let readySnapRaw: [String: Any] = [
             "expected_ip": "192.0.2.1", "proxy_port": 7897, "target_tz": "America/Los_Angeles",
@@ -306,17 +378,51 @@ import Foundation
                 "sandbox_enabled": true, "telemetry_disabled": true,
                 "desktop_proxy_bound": true, "desktop_quic_disabled": true, "desktop_webrtc_locked": true,
                 "unprotected_cli_pids": [], "cli_ready": true,
-                "login_item_enabled": true, "daily_patrol_enabled": true
+                "login_item_enabled": true, "daily_patrol_enabled": true, "gate_running": true, "gate_mode": "open"
             ]
         ]
         let readySnap = try decoder.decode(TelemetrySnapshot.self, from: JSONSerialization.data(withJSONObject: readySnapRaw))
-        let readyInput = ProtectionReadiness.Input(snapshot: readySnap, pf: on, aegis: nil,
+        precondition(ProtectionReadiness.builtins(readySnap.defenses, exitReady: true, login: .active).ready)
+        precondition(ProtectionReadiness.builtins(readySnap.defenses, exitReady: false, login: .active).labels == "断线保护")
+        precondition(ProtectionReadiness.builtins(readySnap.defenses, exitReady: true, login: .needsRouter).labels == "登录接管")
+        for (key, title) in [("sandbox_enabled", "系统沙盒"), ("telemetry_disabled", "关闭非必要遥测"), ("cli_ready", "终端门禁")] {
+            var raw = readySnapRaw["defenses"] as! [String: Any]
+            raw[key] = false
+            let model = try decoder.decode(LocalDefenseModel.self, from: JSONSerialization.data(withJSONObject: raw))
+            let defaults = ProtectionReadiness.builtins(model, exitReady: true, login: .active)
+            precondition(!defaults.ready && defaults.labels == title)
+        }
+        let installed = AegisStatusModel(brand: "Aegis", installed: true, app_path: nil, running: false,
+            supported: true, configured: true, oauth_takeover: true, gate_ready: true, gate_port: 17897,
+            identity: AegisIdentityModel(profile_id: "primary", profile_name: "Work", profile_color: "blue",
+                store_uuid: "example", timezone: "UTC", language: "en", accept_language: "en", platform: "Mac",
+                webrtc: "off"), proxy_mode: nil)
+        let now = Date()
+        precondition(RouteFreshness.isCurrent(now.addingTimeInterval(-12), now: now))
+        for age in [nil, 46.0, -1.0] as [Double?] {
+            precondition(!RouteFreshness.isCurrent(age.map { now.addingTimeInterval(-$0) }, now: now))
+        }
+        let staleItems = ProtectionReadiness.build(.init(snapshot: readySnap, hasCurrentRoute: false, pf: on,
+            aegis: nil, systemURLRouterActive: true, firewallBusy: false, hideOriginalBusy: false))
+        precondition(staleItems.filter { ["transport", "system", "login"].contains($0.id) }.allSatisfy { !$0.ok && $0.isPending })
+        let paused = ProtectionReadiness.build(.init(snapshot: readySnap.replacingGate(running: true, mode: "paused"),
+            hasCurrentRoute: true, pf: on, aegis: installed, systemURLRouterActive: true, firewallBusy: false, hideOriginalBusy: false))
+        precondition(paused.first?.ok == false && paused.first?.value == "已暂停")
+        precondition(!paused[1].ok && !ProtectionReadiness.repairs(paused).contains(.runCheckup))
+        precondition(ProtectionReadiness.headline(paused).contains("已暂停"))
+        precondition(paused.first { $0.id == "processes" }?.action != .launchClaude)
+        let latestPause = try gate(10, 9, "paused", cut: 8, reason: "manual_pause")
+        precondition(readySnap.withLiveGate(latestPause).defenses.gateModeValue == "paused")
+        precondition(LoginTakeover.evaluate(locked: true, aegis: nil, routerActive: true) == .unknown)
+        precondition(LoginTakeover.evaluate(locked: false, aegis: installed, routerActive: true) == .unlocked)
+        precondition(LoginTakeover.evaluate(locked: true, aegis: installed, routerActive: false) == .needsRouter)
+        let readyInput = ProtectionReadiness.Input(snapshot: readySnap, hasCurrentRoute: true, pf: on, aegis: installed,
                                                     systemURLRouterActive: true, firewallBusy: false, hideOriginalBusy: false)
         let readyItems = ProtectionReadiness.build(readyInput)
         precondition(readyItems.count == TelemetrySnapshot.defenseCount)
         precondition(ProtectionReadiness.score(readyItems) == 9)
         precondition(ProtectionReadiness.pendingActions(readyItems).isEmpty)
-        let missingRouter = ProtectionReadiness.build(.init(snapshot: readySnap, pf: on, aegis: nil,
+        let missingRouter = ProtectionReadiness.build(.init(snapshot: readySnap, hasCurrentRoute: true, pf: on, aegis: installed,
             systemURLRouterActive: false, firewallBusy: false, hideOriginalBusy: false))
         precondition(ProtectionReadiness.score(missingRouter) == 8)
         let degradedSnap = readySnap.replacingDefenses(LocalDefenseModel(
@@ -328,10 +434,10 @@ import Foundation
             pf_guard_configured: false, usage: nil
         ))
         let degraded = ProtectionReadiness.build(ProtectionReadiness.Input(
-            snapshot: degradedSnap, pf: off, aegis: nil,
+            snapshot: degradedSnap, hasCurrentRoute: true, pf: off, aegis: nil,
             systemURLRouterActive: false, firewallBusy: false, hideOriginalBusy: false))
         precondition(ProtectionReadiness.score(degraded) == 2)
-        let repairItems = degraded + ProtectionReadiness.build(.init(snapshot: .initial, pf: off,
+        let repairItems = degraded + ProtectionReadiness.build(.init(snapshot: .initial, hasCurrentRoute: false, pf: off,
             aegis: nil, systemURLRouterActive: false, firewallBusy: false, hideOriginalBusy: false))
         precondition(ProtectionReadiness.repairs(repairItems) == [.hideOriginal, .enableFirewall, .runCheckup])
         precondition(ProtectionReadiness.pendingActions(degraded).count == degraded.count - ProtectionReadiness.score(degraded))
@@ -340,12 +446,21 @@ import Foundation
         precondition(ProtectionReadiness.build(readyInput).allSatisfy { $0.title.isEmpty == false && $0.detail.isEmpty == false })
         let report = DiagnosticsSummary.render(DiagnosticsSummary.Input(
             appVersion: "13.0.0", coreVersion: "13.0.0", osVersion: "macOS 15.0",
-            snapshot: readySnap, gate: cooled, pf: on, purity: try purityWith([:]), checklist: degraded))
+            snapshot: readySnap, hasCurrentRoute: true, gate: cooled, pf: on, purity: try purityWith([:]), checklist: degraded))
         precondition(report.contains("13.0.0") && report.contains("防护项："))
         precondition(!report.contains("192.0.2.1"), "Diagnostics must never include the exit IP")
         precondition(report.contains("已隐去 IP"))
         precondition(DiagnosticsSummary.pfStateText(on).contains("20 条规则"))
         precondition(DiagnosticsSummary.gateStateText(cooled).hasPrefix("已拦截"))
-        print("Live gate state checks passed (500 transitions, stale replies, daemon restart, cooldown DTO, readiness checklist, diagnostics).")
+        cooldownRaw["reason"] = "Work / secret.example?token=private"
+        let unsafeGate = try decoder.decode(ProxyGateStatusModel.self, from: JSONSerialization.data(withJSONObject: cooldownRaw))
+        let redacted = DiagnosticsSummary.render(.init(appVersion: "13.1.0", coreVersion: "192.0.2.123",
+            osVersion: "macOS 15", snapshot: readySnap, hasCurrentRoute: false, gate: unsafeGate, pf: nil,
+            purity: nil, checklist: staleItems))
+        precondition(!redacted.contains("secret.example") && !redacted.contains("192.0.2.123"))
+        precondition(!redacted.contains("已核验") && !redacted.contains("00:00:00"))
+        precondition(readyItems.first { $0.id == "firewall" }?.changesState == false)
+        precondition(readyItems.filter { ["transport", "system"].contains($0.id) }.allSatisfy { $0.action == .openPurity })
+        print("Live gate state checks passed (500 transitions, stale replies, daemon restart, cooldown DTO, readiness checklist, private notifications, diagnostics).")
     }
 }

@@ -436,7 +436,7 @@ struct ShieldGlassSettingsCard: View {
                     Circle()
                         .fill(palette.safeGreen)
                         .frame(width: 8, height: 8)
-                    Text("守护正常")
+                    Text("外观预览")
                         .font(ShieldType.body2Semibold)
                         .foregroundColor(palette.inkPrimary)
                 }
@@ -445,18 +445,18 @@ struct ShieldGlassSettingsCard: View {
                     .fill(palette.dividerColor)
                     .frame(width: 1, height: 16)
 
-                Text("192.0.2.1 · Los Angeles")
-                    .font(ShieldType.monoCaption)
+                Text("Claude Shield")
+                    .font(ShieldType.captionRegular)
                     .foregroundColor(palette.labelColor)
                     .lineLimit(1)
 
                 Spacer(minLength: 8)
 
-                Text("315ms")
+                Text(verbatim: "\(reduceTransparency ? 0 : glass.percent)%")
                     .font(ShieldType.monoCaption)
-                    .foregroundColor(palette.safeGreen)
+                    .foregroundColor(palette.inkPrimary)
 
-                Text("S 级")
+                Text(isDark ? "深色" : "浅色")
                     .font(ShieldType.captionSemibold)
                     .foregroundColor(palette.solidFillForeground(for: .good))
                     .padding(.horizontal, 7)

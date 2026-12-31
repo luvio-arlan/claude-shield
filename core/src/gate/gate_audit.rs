@@ -9,13 +9,29 @@ use crate::config::ShieldConfig;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::fs;
-use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::sync::Semaphore;
 
 pub const GATE_AUDIT_FILE: &str = "gate-audit.jsonl";
 const LOCK_FILE: &str = ".gate-audit.lock";
 pub const MAX_AUDIT_RECORDS: usize = 2000;
 const RING_CAPACITY: usize = 512;
+
+/// Timing out the waiter does not cancel a running blocking syscall. Keep the
+/// permit with the actual lookup so a burst cannot grow the blocking pool.
+pub(crate) async fn lookup_peer(
+    limit: &Arc<Semaphore>,
+    timeout: Duration,
+    lookup: impl FnOnce() -> Option<SourceProcessInfo> + Send + 'static,
+) -> Option<SourceProcessInfo> {
+    let permit = Arc::clone(limit).try_acquire_owned().ok()?;
+    let worker = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        lookup()
+    });
+    tokio::time::timeout(timeout, worker).await.ok()?.ok()?
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ProxyBackendInfo {
@@ -241,6 +257,29 @@ mod tests {
         let home = std::env::temp_dir().join(format!("cs-gate-audit-{}-{}-{}", tag, std::process::id(), nanos));
         let _ = fs::remove_dir_all(&home);
         ShieldConfig::from_home(PathBuf::from(&home))
+    }
+
+    #[tokio::test]
+    async fn timed_out_peer_lookup_keeps_capacity_until_worker_really_exits() {
+        let limit = Arc::new(Semaphore::new(1));
+        let (release, work) = std::sync::mpsc::channel();
+        let (started, running) = tokio::sync::oneshot::channel();
+        let result = lookup_peer(&limit, Duration::from_millis(20), move || {
+            let _ = started.send(());
+            let _ = work.recv_timeout(Duration::from_secs(3));
+            None
+        }).await;
+        assert!(result.is_none());
+        tokio::time::timeout(Duration::from_secs(1), running).await.unwrap().unwrap();
+        assert_eq!(limit.available_permits(), 0);
+        let skipped = lookup_peer(&limit, Duration::from_secs(1), || {
+            Some(SourceProcessInfo { pid: 42, process: "unexpected".into(), peer_addr: None })
+        }).await;
+        assert!(skipped.is_none());
+        release.send(()).unwrap();
+        let permit = tokio::time::timeout(Duration::from_secs(1), limit.acquire()).await.unwrap().unwrap();
+        drop(permit);
+        assert_eq!(limit.available_permits(), 1);
     }
 
     #[test]

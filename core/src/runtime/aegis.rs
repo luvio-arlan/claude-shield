@@ -10,14 +10,15 @@
 use crate::aegis_install::{find_aegis_app, is_aegis_running};
 use crate::config::ShieldConfig;
 use crate::gate_ipc::{ensure_gate_daemon_started, query_gate_status_brief};
+#[cfg(any(windows, test))]
 use crate::profiles::active_profile;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::Write;
+#[cfg(any(windows, test))]
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
+#[cfg(test)]
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const AEGIS_BRAND: &str = "Aegis";
@@ -25,8 +26,7 @@ pub const AEGIS_LANGUAGE: &str = "en-US";
 pub const AEGIS_ACCEPT_LANGUAGE: &str = "en-US,en;q=0.9";
 /// `WKWebsiteDataStore.proxyConfigurations` (the fail-closed path) requires macOS 14.
 pub const AEGIS_MIN_MACOS_MAJOR: u32 = 14;
-const INBOX_TTL: Duration = Duration::from_secs(15 * 60);
-const MAX_URL_LEN: usize = 8192;
+pub const MAX_URL_LEN: usize = 8192;
 
 pub use crate::exit_lease::{
     invalidate_verified_exit_lease, record_verified_exit_lease, sync_verified_exit_lease_from_gate,
@@ -36,7 +36,7 @@ pub use crate::exit_lease::{
 /// The active identity Aegis presents. Every field is enforced at the engine level by the
 /// WebKit shell (process-pool timezone override, pinned AppleLanguages, WebRTC disabled,
 /// isolated `WKWebsiteDataStore(forIdentifier: store_uuid)`).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct AegisIdentity {
     pub profile_id: String,
     pub profile_name: String,
@@ -132,7 +132,12 @@ pub fn plist_string_value(plist: &str, key: &str) -> Option<String> {
 }
 
 fn identity_with_mode(cfg: &ShieldConfig) -> (AegisIdentity, Option<String>) {
+    #[cfg(windows)]
     let profile = active_profile(cfg);
+    #[cfg(unix)]
+    let Ok(profile) = crate::profiles::strict_active_profile(cfg) else {
+        return (AegisIdentity::default(), None);
+    };
     let mode = if profile.mihomo_group.as_deref().is_some_and(|g| !g.trim().is_empty()) {
         crate::mihomo_ctl::current_proxy_mode(cfg)
     } else {
@@ -164,7 +169,7 @@ fn check_fresh_verified_telemetry(
     known_gate: Option<&crate::gate_ipc::ProxyGateStatus>,
 ) -> (bool, Option<String>, Option<String>) {
     let gate_ok = known_gate.is_some_and(|gate| {
-        gate.running && gate.mode == "open" && gate.gate_port != 0
+        gate.running && gate.mode == "open" && gate.gate_port != 0 && !gate.upstream_failing
             && gate.upstream_port == cfg.proxy_port
             && gate.core_version.as_deref() == Some(env!("CARGO_PKG_VERSION"))
     });
@@ -205,12 +210,15 @@ pub fn ensure_aegis_network(cfg: &ShieldConfig) -> Result<u16, String> {
 }
 
 pub fn aegis_status(cfg: &ShieldConfig) -> AegisStatus {
+    #[cfg(unix)]
+    inbox::sweep_if_due(cfg);
     let app = find_aegis_app(cfg);
     let (identity, proxy_mode) = identity_with_mode(cfg);
     let (gate_ready, gate_port) = if cfg.gate_enabled {
         let gate = query_gate_status_brief(cfg);
         let port = if gate.running && gate.gate_port > 0 { gate.gate_port } else { cfg.client_proxy_port() };
-        (gate.running && gate.mode == "open" && gate.upstream_port == cfg.proxy_port, port)
+        (gate.running && gate.mode == "open" && gate.gate_port > 0 && !gate.upstream_failing && gate.upstream_port == cfg.proxy_port
+            && gate.core_version.as_deref() == Some(env!("CARGO_PKG_VERSION")), port)
     } else {
         (true, cfg.client_proxy_port())
     };
@@ -220,7 +228,7 @@ pub fn aegis_status(cfg: &ShieldConfig) -> AegisStatus {
         app_path: app.map(|p| p.display().to_string()),
         running: is_aegis_running(cfg),
         supported: is_aegis_supported(),
-        configured: cfg.is_ip_configured(),
+        configured: cfg.is_ip_configured() && !identity.store_uuid.is_empty(),
         oauth_takeover: cfg.oauth_takeover(),
         gate_ready,
         gate_port,
@@ -231,8 +239,15 @@ pub fn aegis_status(cfg: &ShieldConfig) -> AegisStatus {
 
 pub fn aegis_runtime(cfg: &ShieldConfig) -> AegisRuntime {
     let (identity, proxy_mode) = identity_with_mode(cfg);
-    let configured = cfg.is_ip_configured();
-    match ensure_aegis_network_status(cfg) {
+    let scope = inbox_scope(cfg);
+    let valid = scope.is_ok_and(|s| s.profile == identity.profile_id && s.store == identity.store_uuid);
+    let configured = valid && cfg.is_ip_configured();
+    let status = if valid {
+        ensure_aegis_network_status(cfg)
+    } else {
+        Err("身份空间配置无效或已经变更，请重新打开控制台。".to_string())
+    };
+    match status {
         Ok((port, gate_st)) => {
             let (fast_verified, fast_loc, fast_colo) =
                 check_fresh_verified_telemetry(cfg, gate_st.as_ref());
@@ -276,9 +291,9 @@ pub fn validate_launch_url(raw: &str) -> Result<String, String> {
         return Err("链接包含非法字符，已拒绝打开".to_string());
     }
     let parsed = reqwest::Url::parse(url)
-        .map_err(|_| format!("链接格式无效，已拒绝打开: {}", url))?;
+        .map_err(|_| "链接格式无效，已拒绝打开".to_string())?;
     if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
-        return Err(format!("仅允许打开 http(s) 安全链接，已拒绝: {}", url));
+        return Err("仅允许打开 HTTP 或 HTTPS 链接".to_string());
     }
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err("链接包含内嵌凭据，已拒绝打开".to_string());
@@ -286,81 +301,19 @@ pub fn validate_launch_url(raw: &str) -> Result<String, String> {
     Ok(url.to_string())
 }
 
-pub fn inbox_dir(cfg: &ShieldConfig) -> PathBuf {
-    cfg.config_dir.join("aegis").join("inbox")
-}
-
-/// Atomically enqueue a URL for Aegis (0600 temp file + rename).
-pub fn enqueue_url(cfg: &ShieldConfig, url: &str) -> Result<PathBuf, String> {
-    static INBOX_SEQ: AtomicU64 = AtomicU64::new(0);
-    let clean = validate_launch_url(url)?;
-    let dir = inbox_dir(cfg);
-    fs::create_dir_all(&dir).map_err(|e| format!("无法创建 Aegis 收件箱: {}", e))?;
-    crate::platform::set_file_private_mode(&dir, 0o700);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let seq = INBOX_SEQ.fetch_add(1, Ordering::Relaxed);
-    let name = format!("{:024}-{}-{:04}.url", nanos, std::process::id(), seq);
-    let tmp = dir.join(format!(".{}.tmp", name));
-    let dst = dir.join(&name);
-    let write = crate::platform::create_private_new(&tmp, 0o600)
-        .and_then(|mut f| f.write_all(clean.as_bytes()));
-    if let Err(e) = write.and_then(|_| fs::rename(&tmp, &dst)) {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("无法写入 Aegis 收件箱: {}", e));
-    }
-    Ok(dst)
-}
-
-/// Drain every pending URL (oldest first) via atomic claim rename + bounded O_NOFOLLOW read.
-pub fn drain_inbox(cfg: &ShieldConfig) -> Vec<String> {
-    static CLAIM_SEQ: AtomicU64 = AtomicU64::new(0);
-    let dir = inbox_dir(cfg);
-    let Ok(entries) = fs::read_dir(&dir) else {
-        return Vec::new();
-    };
-    let mut files: Vec<PathBuf> = entries
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.ends_with(".url") && !n.starts_with('.'))
-        })
-        .collect();
-    files.sort();
-    let now = SystemTime::now();
-    let mut urls = Vec::new();
-    for path in files {
-        let seq = CLAIM_SEQ.fetch_add(1, Ordering::Relaxed);
-        let claimed = dir.join(format!(".claiming.{}.{}.url", std::process::id(), seq));
-        if fs::rename(&path, &claimed).is_err() {
-            continue;
-        }
-        let fresh = fs::symlink_metadata(&claimed)
-            .ok()
-            .filter(|m| m.is_file())
-            .and_then(|m| m.modified().ok())
-            .is_some_and(|m| match now.duration_since(m) {
-                Ok(age) => age <= INBOX_TTL,
-                Err(skew) => skew.duration() <= Duration::from_secs(5),
-            });
-        let content = crate::fs_atomic::read_bounded_string(&claimed, (MAX_URL_LEN + 256) as u64)
-            .unwrap_or_default();
-        let _ = fs::remove_file(&claimed);
-        if let (true, Ok(url)) = (fresh, validate_launch_url(&content)) {
-            urls.push(url);
-        }
-    }
-    urls
-}
+#[path = "aegis_inbox.rs"]
+mod inbox;
+pub use inbox::{drain_inbox, enqueue_url, inbox_dir};
+pub(crate) use inbox::drain_profile_inbox;
+use inbox::inbox_scope;
+#[cfg(unix)]
+use inbox::enqueue_scoped;
 
 fn blocked(url: &str, message: impl Into<String>) -> AegisLaunchOutcome {
     AegisLaunchOutcome {
         ok: false,
         action: "blocked".to_string(),
-        url: url.to_string(),
+        url: if cfg!(windows) { url.to_string() } else { String::new() },
         message: message.into(),
     }
 }
@@ -374,7 +327,13 @@ pub fn open_in_aegis(cfg: &ShieldConfig, raw_url: Option<&str>) -> AegisLaunchOu
         },
         None => None,
     };
-    let shown = url.clone().unwrap_or_default();
+    #[cfg(windows)] let shown = url.clone().unwrap_or_default();
+    #[cfg(unix)] let shown = String::new();
+    #[cfg(unix)]
+    let scope = match inbox_scope(cfg) {
+        Ok(scope) => scope,
+        Err(_) => return blocked("", "身份空间配置无效，已停止打开 Aegis"),
+    };
     if !is_aegis_supported() {
         return blocked(&shown, "Aegis 需要 macOS 14 或更高版本");
     }
@@ -387,7 +346,7 @@ pub fn open_in_aegis(cfg: &ShieldConfig, raw_url: Option<&str>) -> AegisLaunchOu
     #[cfg(windows)] let launched = crate::platform::windows::aegis_win::launch(cfg,&app,url.as_deref());
     #[cfg(unix)] let launched = {
     let enqueued_path = if let Some(ref u) = url {
-        match enqueue_url(cfg, u) {
+        match enqueue_scoped(cfg, u, scope) {
             Ok(p) => Some(p),
             Err(e) => return blocked(&shown, e),
         }
@@ -570,6 +529,40 @@ mod tests {
         #[cfg(windows)] { assert_eq!(id.webrtc,"disable_non_proxied_udp"); assert!(id.platform.starts_with("Windows")); }
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn inbox_removes_only_expired_handoffs_even_after_an_interrupted_claim() {
+        let home = crate::TestTempPath(temp_home("inbox-expired"));
+        let cfg = ShieldConfig::from_home(home.to_path_buf());
+        let old = enqueue_url(&cfg, "https://example.org/old").unwrap();
+        let dir = inbox_dir(&cfg);
+        let claimed = dir.join(".claiming.321.123.url");
+        let partial = dir.join(format!(".{}.tmp", old.file_name().unwrap().to_str().unwrap()));
+        let unrelated = dir.join(".claiming.321.notes.url");
+        let fresh = dir.join(".claiming.321.321.url");
+        for path in [&claimed, &partial, &unrelated, &fresh] {
+            fs::write(path, "unclaimed").unwrap();
+        }
+        for path in [&old, &claimed, &partial, &unrelated] {
+            fs::File::open(path).unwrap().set_modified(SystemTime::now() - Duration::from_secs(150)).unwrap();
+        }
+        let new = enqueue_url(&cfg, "https://example.org/active").unwrap();
+        assert!(!old.exists() && !partial.exists() && !claimed.exists());
+        assert!(unrelated.exists() && fresh.exists() && new.exists());
+        assert_eq!(drain_inbox(&cfg), ["https://example.org/active"]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn invalid_profiles_cannot_expose_the_primary_store_as_a_fallback() {
+        let home = crate::TestTempPath(temp_home("invalid-profile"));
+        let cfg = ShieldConfig::from_home(home.to_path_buf());
+        fs::create_dir_all(&cfg.config_dir).unwrap();
+        fs::write(cfg.config_dir.join("profiles.json"), "{").unwrap();
+        let rt = aegis_runtime(&cfg);
+        assert!(!rt.ok && !rt.configured && rt.identity.store_uuid.is_empty());
+    }
+
     #[test]
     fn inbox_roundtrip_is_ordered_validated_and_consumed() {
         let home = temp_home("inbox");
@@ -582,6 +575,43 @@ mod tests {
         assert_eq!(urls, vec!["https://claude.ai/one", "https://claude.ai/two"]);
         assert!(drain_inbox(&cfg).is_empty());
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn launch_errors_and_json_never_echo_private_urls() {
+        let home = crate::TestTempPath(temp_home("redaction"));
+        let cfg = ShieldConfig::from_home(home.to_path_buf());
+        for raw in ["file:///private-marker", "https://invalid:bad/login?code=private-marker",
+                    "https://claude.ai/oauth?code=private-marker"] {
+            let outcome = open_in_aegis(&cfg, Some(raw));
+            assert!(!outcome.ok);
+            assert!(!serde_json::to_string(&outcome).unwrap().contains("private-marker"));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn inbox_does_not_restore_unscoped_or_another_stores_links() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = crate::TestTempPath(temp_home("inbox-scope"));
+        let cfg = ShieldConfig::from_home(home.to_path_buf());
+        let queued = enqueue_url(&cfg, "https://example.org/one?code=private").unwrap();
+        assert_eq!(fs::metadata(&queued).unwrap().permissions().mode() & 0o777, 0o600);
+        let dir = inbox_dir(&cfg);
+        fs::write(dir.join("legacy.url"), "https://example.org/legacy").unwrap();
+        crate::profiles::rotate_profile_store_uuid(&cfg, "primary").unwrap();
+        assert!(drain_inbox(&cfg).is_empty());
+        assert!(!queued.exists());
+        let valid = "https://example.org/valid?state=a%20b#part";
+        enqueue_url(&cfg, valid).unwrap();
+        let scope = inbox_scope(&cfg).unwrap();
+        assert!(drain_profile_inbox(&cfg, "other", &scope.store).is_empty());
+        assert!(drain_profile_inbox(&cfg, &scope.profile, "old-store").is_empty());
+        assert_eq!(drain_profile_inbox(&cfg, &scope.profile, &scope.store), [valid]);
+        fs::write(cfg.config_dir.join("profiles.json"), "{").unwrap();
+        assert!(enqueue_url(&cfg, valid).is_err());
+        assert!(!aegis_runtime(&cfg).configured);
     }
 
     #[test]

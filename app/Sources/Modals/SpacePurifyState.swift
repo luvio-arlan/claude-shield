@@ -62,11 +62,15 @@ final class SpacePurifyState: ObservableObject {
     @Published var exitFeedback: String?
     private var didRefreshPurify: Bool = false
 
-    // Stage 4: Honest 5-item external & new-account checklist
-    @Published var checkedNewIP: Bool = false
-    @Published var checkedNewPayment: Bool = false
-    @Published var checkedNewPhoneEmail: Bool = false
-    @Published var checkedWarmupPace: Bool = false
+    private var scanGeneration: UInt64 = 0
+
+    var canReset: Bool {
+        guard let scan = scanReport, !isScanning, !isExecuting, scan.risk_grade != "unknown",
+              !scan.profile_id.isEmpty, !scan.store_uuid.isEmpty else { return false }
+        guard let target = targetProfile else { return true }
+        return scan.profile_id == target.id && scan.store_uuid == target.store_uuid
+            && scan.expected_ip == target.expected_ip && scan.profile_name == target.name
+    }
 
     /// Tracks whether purification completed cleanly in Onboarding (to show reassurance banner in next step).
     @Published var purifiedInOnboarding: Bool = false
@@ -102,6 +106,7 @@ final class SpacePurifyState: ObservableObject {
     }
 
     func resetForProfile(_ profile: IdentityProfileModel?) {
+        scanGeneration &+= 1
         choreographyTask?.cancel()
         targetProfile = profile
         stage = .scan
@@ -120,25 +125,25 @@ final class SpacePurifyState: ObservableObject {
         didRefreshPurify = false
         exitApplied = false
         exitFeedback = nil
-        checkedNewIP = false
-        checkedNewPayment = false
-        checkedNewPhoneEmail = false
-        checkedWarmupPace = false
     }
 
     func runScan(profileID: String? = nil) {
         guard !isScanning && !isExecuting else { return }
         let pid = profileID ?? targetProfile?.id
+        scanGeneration &+= 1
+        let generation = scanGeneration
+        scanReport = nil
         isScanning = true
         errorMessage = nil
         Task.detached(priority: .userInitiated) {
             let report = CoreWorkerClient.shared.scanSpacePurify(profileID: pid)
             await MainActor.run {
+                guard self.scanGeneration == generation else { return }
                 self.isScanning = false
-                if let report {
+                if let report, report.risk_grade != "unknown", pid == nil || report.profile_id == pid {
                     self.scanReport = report
                 } else {
-                    self.errorMessage = "无法扫描本机空间痕迹，请重试。"
+                    self.errorMessage = report?.headline ?? "无法确认当前空间，清理已停用，请重新扫描。"
                 }
             }
         }
@@ -147,8 +152,8 @@ final class SpacePurifyState: ObservableObject {
     private static var isGlobalPurifyInFlight = false
 
     func executePurify(vm: ShieldViewModel, reduceMotion: Bool, autoAdvanceToNextStage: Bool = false) {
-        guard !isExecuting, !Self.isGlobalPurifyInFlight, !vm.isMutatingProfile else { return }
-        let pid = targetProfile?.id ?? scanReport?.profile_id
+        guard canReset, let reviewed = scanReport, !Self.isGlobalPurifyInFlight,
+              !vm.isMutatingProfile, !vm.spaceTransitionActive else { return }
         let keepCLI = preserveCLIAssets
         let keepBookmarks = preserveAegisBookmarks
 
@@ -165,7 +170,7 @@ final class SpacePurifyState: ObservableObject {
         choreographyTask = Task { @MainActor in
             let report: PurifyExecutionReportModel? = await Task.detached(priority: .userInitiated) {
                 CoreWorkerClient.shared.executeSpacePurify(
-                    profileID: pid,
+                    reviewed: reviewed,
                     preserveCLIAssets: keepCLI,
                     preserveAegisBookmarks: keepBookmarks
                 )
@@ -234,7 +239,6 @@ final class SpacePurifyState: ObservableObject {
         measuredTarget = nil
         measuredExit = nil
         isMeasuringExit = false
-        checkedNewIP = false
         exitFeedback = nil
     }
 
@@ -264,17 +268,13 @@ final class SpacePurifyState: ObservableObject {
             if !m.ok {
                 self.exitFeedback = m.message.isEmpty ? "该节点未能通过出口校验，请换另一个支持地区的节点。" : m.message
             } else if self.isMeasuredExitBurnedExact {
-                self.exitFeedback = m.burned_detail ?? "当前测出的出口仍是近期重置记录中的 \(m.exit_ip)，建议更换全新的独立出口以保持工作区环境隔离。"
-                self.checkedNewIP = false
+                self.exitFeedback = m.burned_detail ?? "该出口与上次重置前的地址相同，暂时不能重新绑定。"
             } else if self.isMeasuredExitBurnedSubnet {
-                self.exitFeedback = m.burned_detail ?? "当前测出的出口 \(m.exit_ip) 与近期净尘的旧出口同属 /24 网段，商业代理同段易被连带追踪，建议改用不同机房或 ISP 的干净节点。"
-                self.checkedNewIP = false
+                self.exitFeedback = m.burned_detail ?? "该出口与上次重置前的地址位于同一个 /24 网段，请确认空间的网络设置。"
             } else if let owner = otherProfiles.first(where: { $0.id != editingID && $0.expected_ip == m.exit_ip })?.name {
-                self.exitFeedback = "当前测出的出口 \(m.exit_ip) 正在被「\(owner)」使用，净尘换新建议改用未关联其他空间的独立节点。"
-                self.checkedNewIP = true
+                self.exitFeedback = "当前测出的出口 \(m.exit_ip) 正在被「\(owner)」使用，请检查空间的出口绑定。"
             } else {
                 self.exitFeedback = nil
-                self.checkedNewIP = true
             }
         }
     }
@@ -354,7 +354,6 @@ final class SpacePurifyState: ObservableObject {
                     }
                     if isActive { vm.purity = nil }
                     self.exitApplied = true
-                    self.checkedNewIP = true
                     self.exitFeedback = switchedOK ? nil : "新出口已保存，但未能自动切换代理节点，请在代理软件中手动切到该节点"
                     vm.mihomoMonitor.adoptCurrentRoute {
                         Task { @MainActor in
@@ -381,6 +380,8 @@ final class SpacePurifyState: ObservableObject {
     }
 
     func cancelTasks() {
+        scanGeneration &+= 1
+        isScanning = false
         choreographyTask?.cancel()
         invalidateMeasuredExit()
     }

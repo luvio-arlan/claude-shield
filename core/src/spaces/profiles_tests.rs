@@ -53,6 +53,38 @@ mod tests {
         assert!(!cfg.config_dir.join("profiles.json").exists());
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn isolated_profiles_reject_invalid_or_reused_browser_stores() {
+        let home = crate::TestTempPath(temp_home("store-identity"));
+        let cfg = ShieldConfig::from_home(home.to_path_buf());
+        let mut store = initial_store(&cfg);
+        let mut other = store.profiles[0].clone();
+        other.id = "id-shared".into();
+        other.is_primary = false;
+        other.cli_config_dir = Some(cfg.config_dir.join("profiles/id-shared/claude-home").display().to_string());
+        store.profiles.push(other);
+        for invalid in [DEFAULT_PRIMARY_STORE_UUID.to_ascii_uppercase(), "broken".into()] {
+            store.profiles[1].store_uuid = invalid;
+            save_profiles(&cfg, &store).unwrap();
+            assert!(load_profiles_strict(&cfg).is_err());
+        }
+        store.profiles[1].store_uuid = generate_uuid_v4();
+        save_profiles(&cfg, &store).unwrap();
+        assert_eq!(load_profiles_strict(&cfg).unwrap().profiles.len(), 2);
+        let cli = store.profiles[1].cli_config_dir.take();
+        save_profiles(&cfg, &store).unwrap();
+        assert!(load_profiles_strict(&cfg).is_err());
+        store.profiles[1].cli_config_dir = cli;
+        store.profiles[1].id = PRIMARY_PROFILE_ID.to_ascii_uppercase();
+        save_profiles(&cfg, &store).unwrap();
+        assert!(load_profiles_strict(&cfg).is_err());
+        store.profiles[1].id = "id-shared".into();
+        store.active_profile_id = "ID-SHARED".into();
+        save_profiles(&cfg, &store).unwrap();
+        assert!(load_profiles_strict(&cfg).is_err());
+    }
+
     #[test]
     fn upgrades_existing_single_config_preserving_legacy_aegis_uuid() {
         let home = temp_home("legacy");

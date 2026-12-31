@@ -491,9 +491,9 @@ pub async fn fence_claude_pre_connect(
     };
     match verdict {
         Ok(hit) => {
-            if rt.utun_changed_since_open(&hit.verified_utun) {
+            if let Some(reason) = rt.route_change_reason(&hit.route) {
                 crate::gate_supervisor::trip_from_supervisor_pub(
-                    rt, &v, Some(open_seq), "utun_changed", upstream_port, hit.backend,
+                    rt, &v, Some(open_seq), reason, upstream_port, hit.backend,
                 ).await;
                 return false;
             }
@@ -682,7 +682,7 @@ pub(crate) async fn wait_and_auto_reverify(
     }
     match verdict {
         Ok(verified) => {
-            if rt.open_with_route(Some(closed_seq), true, Some(target_port), None, Some(verified.verified_utun.clone())).await.unwrap_or(false) {
+            if rt.open_with_route(Some(closed_seq), true, Some(target_port), None, Some(verified.route.clone())).await.unwrap_or(false) {
                 let (rt_c, v_c) = (std::sync::Arc::clone(rt), std::sync::Arc::clone(verifier));
                 let _ = tokio::task::spawn_blocking(move || {
                     crate::gate_supervisor::commit_verified_restore(&rt_c, &v_c, verified, Some("auto_reverify"));

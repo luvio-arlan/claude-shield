@@ -10,7 +10,7 @@
 //!   file lock, and rotation keeps the newest `MAX_EVENTS` lines (tmp + rename).
 
 use crate::config::ShieldConfig;
-use chrono::{Datelike, Duration as ChronoDuration, Local, NaiveDateTime, TimeZone};
+use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::fs;
@@ -298,24 +298,17 @@ pub fn load_events(cfg: &ShieldConfig, since_ts: i64) -> Vec<ShieldEvent> {
 
 /// Local Monday 00:00 of the week containing `ts`.
 pub fn week_start(ts: i64) -> i64 {
-    let Some(dt) = Local.timestamp_opt(ts, 0).single() else {
-        return ts;
-    };
-    let monday = dt.date_naive() - ChronoDuration::days(dt.weekday().num_days_from_monday() as i64);
-    monday
-        .and_hms_opt(0, 0, 0)
-        .and_then(|n| Local.from_local_datetime(&n).earliest())
-        .map(|d| d.timestamp())
-        .unwrap_or(ts)
+    crate::local_time::monday_start(&TimeZone::system(), ts).unwrap_or(ts)
 }
 
 pub fn summarize(events: &[ShieldEvent], now: i64) -> ShieldEventsWeeklySummary {
     summarize_in_place(&mut events.to_vec(), now)
 }
 
-fn summarize_in_place(events: &mut [ShieldEvent], now: i64) -> ShieldEventsWeeklySummary {
+fn summarize_in_place(events: &mut Vec<ShieldEvent>, now: i64) -> ShieldEventsWeeklySummary {
+    events.retain(|e| e.ts <= now);
     let start = week_start(now);
-    let prev_start = week_start(start - 1);
+    let prev_start = week_start(start.saturating_sub(1));
     let mut s = ShieldEventsWeeklySummary { week_start_ts: start, ..Default::default() };
     if let Some(last) = events.iter().filter(|e| e.kind == kind::NODE_SWITCH).max_by_key(|e| e.ts) {
         s.last_node_switch_ts = Some(last.ts);
@@ -353,14 +346,8 @@ pub fn guarded_days_since(since_ts: i64, now_ts: i64) -> u64 {
     if since_ts < MIN_VALID_GUARD_TS {
         return 0;
     }
-    if let (Some(start), Some(end)) = (
-        Local.timestamp_opt(since_ts, 0).single(),
-        Local.timestamp_opt(now_ts, 0).single(),
-    ) {
-        let delta = (end.date_naive() - start.date_naive()).num_days().max(0) as u64;
-        return delta + 1;
-    }
-    ((now_ts - since_ts).max(0) as u64 / 86_400) + 1
+    crate::local_time::inclusive_days(&TimeZone::system(), since_ts, now_ts)
+        .unwrap_or_else(|| now_ts.saturating_sub(since_ts).max(0) as u64 / 86_400 + 1)
 }
 
 fn valid_guard_ts(ts: i64, now: i64) -> Option<i64> {
@@ -393,8 +380,7 @@ fn earliest_patrol_line_ts(path: &std::path::Path, now: i64) -> Option<i64> {
         return Some(ts);
     }
     let wall = v.get("timestamp").and_then(|s| s.as_str())?;
-    let naive = NaiveDateTime::parse_from_str(wall, "%Y-%m-%d %H:%M:%S").ok()?;
-    let ts = Local.from_local_datetime(&naive).earliest()?.timestamp();
+    let ts = crate::local_time::parse_legacy_timestamp(&TimeZone::system(), wall)?;
     valid_guard_ts(ts, now)
 }
 
@@ -441,8 +427,11 @@ pub fn ensure_guard_since(cfg: &ShieldConfig) -> i64 {
 }
 
 pub fn weekly_summary(cfg: &ShieldConfig) -> ShieldEventsWeeklySummary {
-    let now = now_ts();
-    let mut s = summarize_in_place(&mut load_events(cfg, week_start(week_start(now) - 1)), now);
+    weekly_summary_at(cfg, now_ts())
+}
+
+fn weekly_summary_at(cfg: &ShieldConfig, now: i64) -> ShieldEventsWeeklySummary {
+    let mut s = summarize_in_place(&mut load_events(cfg, week_start(week_start(now).saturating_sub(1))), now);
     if let Some(since) = resolve_guard_since(cfg, now) {
         s.guard_since_ts = Some(since);
         s.guarded_days = guarded_days_since(since, now);
@@ -675,8 +664,8 @@ mod tests {
 
     #[test]
     fn weekly_summary_aggregates_counts_by_week() {
-        let now = now_ts();
-        let start = week_start(now);
+        let start = week_start(now_ts());
+        let now = start + 100;
         let events = vec![
             ev(start + 10, kind::GATE_TRIP, 1),
             ev(start + 20, kind::LEAK_BLOCKED, 7),
@@ -684,11 +673,14 @@ mod tests {
             ev(start + 40, kind::PURITY_CHANGE, 1),
             ev(start - 3600, kind::GATE_TRIP, 2),
             ev(start - 3600, kind::TELEMETRY_BLOCKED, 99),
+            ev(now + 1, kind::GATE_TRIP, 99),
+            ev(now + 1, kind::NODE_SWITCH, 1),
         ];
         let s = summarize(&events, now);
         assert_eq!((s.gate_trips, s.leaks_blocked, s.telemetry_blocked, s.purity_changes), (1, 7, 40, 1));
         assert_eq!(s.protections, 8);
         assert_eq!(s.last_week_protections, 2);
+        assert!(s.last_node_switch_ts.is_none());
     }
 
     #[test]
@@ -705,7 +697,7 @@ mod tests {
             tagged(start + 5100, kind::GATE_RESTORE, "", 1),
             tagged(start + 9000, kind::LEAK_BLOCKED, "wake", 9),
         ];
-        let s = summarize(&events, now_ts());
+        let s = summarize(&events, start + 10_000);
         assert_eq!((s.gate_trips, s.leaks_blocked, s.protections), (1, 7, 8));
         let mut v = events.clone();
         tag_sleep_episodes(&mut v);
@@ -756,7 +748,8 @@ mod tests {
 
     #[test]
     fn guard_since_is_zero_fake_monotonic_and_counts_inclusive_days() {
-        let now = now_ts();
+        // Midday keeps the dates deterministic when the CI host changes DST.
+        let now = crate::local_time::parse_legacy_timestamp(&TimeZone::system(), "2025-06-18 12:00:00").unwrap();
         assert_eq!(guarded_days_since(0, now), 0);
         assert_eq!(guarded_days_since(now, now), 1);
         assert_eq!(guarded_days_since(now + 3600, now), 1);
@@ -774,7 +767,7 @@ mod tests {
         let cfg = test_cfg("guard-backfill");
         let ten_days_ago = now - 9 * 86_400;
         append_batch(&cfg, &[ev(ten_days_ago, kind::GATE_TRIP, 1)], MAX_EVENTS);
-        let s = weekly_summary(&cfg);
+        let s = weekly_summary_at(&cfg, now);
         assert_eq!(s.guard_since_ts, Some(ten_days_ago));
         assert_eq!(s.guarded_days, 10);
         assert!(cfg.config_dir.join(GUARD_SINCE_FILE).exists());

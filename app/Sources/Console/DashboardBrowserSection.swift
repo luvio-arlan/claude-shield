@@ -210,12 +210,20 @@ extension ShieldDashboardView {
     }
 
     private func aegisLoginTakeoverCard(_ aegis: AegisStatusModel?) -> some View {
-        let isOn = aegis?.oauth_takeover ?? true
-        let routerActive = vm.isSystemURLRouterActive
+        let isOn = aegis?.oauth_takeover == true
+        let login = vm.loginTakeover
+        let needsPermission = login == .needsRouter && !vm.isSystemURLRouterActive
         let subtitle: String = {
-            if !isOn { return "接管已关闭，不会自动复制登录链接" }
-            if routerActive { return "桌面版链接与登录自动进入 Aegis，其他网页仍在你的默认浏览器打开" }
-            return "桌面版链接与登录自动进入 Aegis"
+            switch login {
+            case .active: return "登录链接交给 Aegis，其他网页仍在原默认浏览器打开。"
+            case .needsRouter: return "允许 Claude Shield 分配链接后，桌面版登录才会进入 Aegis。"
+            case .unknown: return "正在读取浏览器与系统授权状态…"
+            case .disabled: return "接管已关闭，Shield 不会自动复制登录链接。"
+            case .unsupported: return "Aegis 需要 macOS 14 或更高版本。"
+            case .missing: return "先安装 Aegis，再授权接管登录链接。"
+            case .unconfigured: return "请先在设置中完成部署和出口绑定。"
+            case .unlocked: return "本地登录入口尚未接管，请在设置中重新应用配置。"
+            }
         }()
 
         return ShieldCard(palette: palette, padding: 20, radius: 18) {
@@ -229,8 +237,8 @@ extension ShieldDashboardView {
                                 .lineLimit(1)
                             if isOn {
                                 ShieldTitleBadge(
-                                    text: routerActive ? "已生效" : "待授权",
-                                    tone: routerActive ? .good : .warn,
+                                    text: login == .active ? "已生效" : login.rawValue,
+                                    tone: login == .active ? .good : .warn,
                                     palette: palette
                                 )
                             }
@@ -245,9 +253,10 @@ extension ShieldDashboardView {
                     ShieldSwitch(isOn: isOn, palette: palette) {
                         vm.setOAuthTakeover(!isOn)
                     }
+                    .disabled(aegis == nil || (login == .unsupported && !isOn))
                 }
 
-                if isOn && !routerActive {
+                if needsPermission {
                     Rectangle()
                         .fill(palette.dividerColor)
                         .frame(height: 1)

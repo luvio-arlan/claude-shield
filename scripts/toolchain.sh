@@ -19,7 +19,7 @@ AEGIS_MIN_MACOS="14.0"
 SHIELD_FRAMEWORKS=(-framework Cocoa -framework SwiftUI -framework Network -framework QuartzCore -framework Security -framework SystemConfiguration -framework IOKit -framework UserNotifications)
 AEGIS_FRAMEWORKS=(-framework Cocoa -framework SwiftUI -framework WebKit -framework Network)
 # SwiftUI-only files compiled verbatim into BOTH apps.
-AEGIS_SHARED_SOURCES=("app/Sources/Design/ShieldPalette.swift" "app/Sources/Design/ShieldPrimitives.swift" "app/Sources/Design/ShieldButtons.swift" "app/Sources/Design/AegisEmblem.swift")
+AEGIS_SHARED_SOURCES=("app/Sources/State/AppVersion.swift" "app/Sources/Design/ShieldPalette.swift" "app/Sources/Design/ShieldPrimitives.swift" "app/Sources/Design/ShieldButtons.swift" "app/Sources/Design/AegisEmblem.swift")
 AEGIS_BUNDLE_ID="com.local.claude.shield.aegis"
 
 # shield_swiftc -typecheck | shield_swiftc -Osize -o <out>   (links the Rust staticlib when -o is given)
@@ -49,9 +49,21 @@ shield_gate_tests() (
     "${TOOLCHAIN_ROOT}/app/Sources/State/CityScene.swift" \
     "${TOOLCHAIN_ROOT}/app/Sources/State/ApplicationProtection.swift" \
     "${TOOLCHAIN_ROOT}/app/Sources/State/ProtectionReadiness.swift" \
+    "${TOOLCHAIN_ROOT}/app/Sources/State/PatrolNotice.swift" \
     "${TOOLCHAIN_ROOT}/app/Sources/State/DiagnosticsSummary.swift" \
     "${TOOLCHAIN_ROOT}/app/Tests/GateUpdateTests.swift" -o "${tmp_gate}/gate-tests"
   "${tmp_gate}/gate-tests"
+  swiftc -target "${TOOLCHAIN_ARCH}-apple-macos${SHIELD_MIN_MACOS}" \
+    "${TOOLCHAIN_ROOT}/app/Sources/State/Models.swift" \
+    "${TOOLCHAIN_ROOT}/app/Sources/State/GateUpdates.swift" \
+    "${TOOLCHAIN_ROOT}/app/Sources/State/AppVersion.swift" \
+    "${TOOLCHAIN_ROOT}/app/Sources/State/UpdateRoute.swift" \
+    "${TOOLCHAIN_ROOT}/app/Sources/State/Updater.swift" \
+    "${TOOLCHAIN_ROOT}/app/Tests/UpdaterTests.swift" -o "${tmp_gate}/updater-tests"
+  "${tmp_gate}/updater-tests"
+  swiftc -target "${TOOLCHAIN_ARCH}-apple-macos${SHIELD_MIN_MACOS}" -framework JavaScriptCore \
+    "${TOOLCHAIN_ROOT}/app/Tests/PhonePageTests.swift" -o "${tmp_gate}/phone-tests"
+  "${tmp_gate}/phone-tests" "${TOOLCHAIN_ROOT}/core/assets/phone-check.html"
 )
 
 # aegis_swiftc -typecheck | aegis_swiftc -Osize -o <out>

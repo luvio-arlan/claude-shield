@@ -8,7 +8,6 @@ use crate::pf_rules::{
     BEGIN_MARKER, DOH_IPV4_LIST, DOH_TABLE,
 };
 use crate::setup::xml_escape;
-use chrono::Local;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -208,7 +207,7 @@ fn write_kernel_receipt(
         active_rules_count,
         anchor_hash: anchor_content_hash(anchor_content),
         loaded_rules: loaded_rules.to_string(),
-        verified_at: Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+        verified_at: crate::local_time::local_timestamp(),
     };
     let json = serde_json::to_string_pretty(&receipt)
         .map_err(|e| format!("无法序列化内核验证凭据: {}", e))?;
@@ -474,7 +473,7 @@ fn compute_pf_guard_status() -> PfGuardStatus {
                 if let Some(ref content) = anchor_content {
                     let _ = write_kernel_receipt(content, pf_enabled, count, &loaded_rules);
                 }
-                Some(Local::now().format("%Y-%m-%d %H:%M:%S").to_string())
+                Some(crate::local_time::local_timestamp())
             } else {
                 let _ = fs::remove_file(PF_RECEIPT_PATH);
                 None

@@ -2,7 +2,7 @@ import AppKit
 import CoreImage
 import SwiftUI
 
-// MARK: - 扫码给手机体检 (in-Console modal; server lives in core/src/phone_check.rs)
+// MARK: - 扫码给手机体检 (in-Console modal; server lives in core/src/purity/phone_check.rs)
 
 @MainActor
 final class PhoneCheckModel: ObservableObject {
@@ -14,6 +14,9 @@ final class PhoneCheckModel: ObservableObject {
     private var generation: UInt64 = 0
     private var isClosed = false
     private var isPolling = false
+    // A single serial lane also orders an old sheet's stop before the next
+    // sheet's start. A late QR image must never stop the new listener.
+    private nonisolated static let worker = DispatchQueue(label: "com.local.claude.shield.phone-check", qos: .userInitiated)
     private nonisolated static let qrContext = CIContext(options: [.useSoftwareRenderer: true])
 
     func start() {
@@ -22,18 +25,15 @@ final class PhoneCheckModel: ObservableObject {
         generation &+= 1
         let gen = generation
         isStarting = true
-        Task.detached(priority: .userInitiated) {
+        session = nil
+        qrForURL = nil
+        qrImage = nil
+        now = Date()
+        Self.worker.async { [weak self] in
             let s = CoreWorkerClient.shared.startPhoneCheck()
             let cg = s?.url.flatMap { Self.qrCGImage(for: $0) }
-            await MainActor.run { [weak self] in
-                guard let self else {
-                    CoreWorkerClient.shared.stopPhoneCheck()
-                    return
-                }
-                if self.isClosed || self.generation != gen {
-                    if self.isClosed { CoreWorkerClient.shared.stopPhoneCheck() }
-                    return
-                }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.isClosed, self.generation == gen else { return }
                 self.apply(s, prebuiltQR: cg)
                 self.isStarting = false
             }
@@ -49,13 +49,12 @@ final class PhoneCheckModel: ObservableObject {
         isPolling = true
         let gen = generation
         let cachedURL = qrForURL
-        Task.detached(priority: .utility) {
+        Self.worker.async { [weak self] in
             let s = CoreWorkerClient.shared.phoneCheckStatus()
             let cg: CGImage? = (s?.url != nil && s?.url != cachedURL) ? s?.url.flatMap { Self.qrCGImage(for: $0) } : nil
-            await MainActor.run { [weak self] in
-                guard let self else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.isClosed, self.generation == gen else { return }
                 self.isPolling = false
-                guard !self.isClosed, self.generation == gen else { return }
                 self.apply(s, prebuiltQR: cg)
             }
         }
@@ -66,7 +65,10 @@ final class PhoneCheckModel: ObservableObject {
         generation &+= 1
         isStarting = false
         isPolling = false
-        CoreWorkerClient.shared.stopPhoneCheck()
+        session = nil
+        qrImage = nil
+        qrForURL = nil
+        Self.worker.async { CoreWorkerClient.shared.stopPhoneCheck() }
     }
 
     /// Seconds left, from the absolute expiry so the countdown stays smooth between polls.
@@ -76,16 +78,19 @@ final class PhoneCheckModel: ObservableObject {
     }
 
     private func apply(_ s: PhoneCheckSessionModel?, prebuiltQR: CGImage? = nil) {
-        guard let s else {
-            session = PhoneCheckSessionModel(phase: "error", url: nil, expires_at: 0, remaining_secs: 0, error: "无法启动手机体检，请重试", result: nil)
+        guard let s, s.phase != "idle", s.phase != "waiting" || (s.url != nil && (s.url == qrForURL || prebuiltQR != nil)) else {
+            stop()
+            session = PhoneCheckSessionModel(phase: "error", url: nil, expires_at: 0, remaining_secs: 0,
+                error: "体检页已关闭或二维码生成失败，请重新生成。", result: nil)
             return
         }
         if s != session { session = s }
-        if let url = s.url, url != qrForURL {
+        if s.phase != "waiting" {
+            qrForURL = nil
+            qrImage = nil
+        } else if let url = s.url, let cg = prebuiltQR {
             qrForURL = url
-            if let cg = prebuiltQR ?? Self.qrCGImage(for: url) {
-                qrImage = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
-            }
+            qrImage = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
         }
     }
 
@@ -127,7 +132,7 @@ struct PhoneCheckSheet: View {
         .task(id: model.session?.phase) {
             guard let phase = model.session?.phase, phase == "waiting" || phase == "checking" else { return }
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                do { try await Task.sleep(nanoseconds: 1_000_000_000) } catch { return }
                 model.poll()
             }
         }
@@ -155,7 +160,7 @@ struct PhoneCheckSheet: View {
                 Text("给手机体检")
                     .font(ShieldType.title3)
                     .foregroundColor(palette.inkPrimary)
-                Text("检查手机的出口是否与 Mac 一致、有没有泄露")
+                Text("对比两端的出口，检查 DNS、IPv6 和 WebRTC")
                     .font(ShieldType.captionRegular)
                     .foregroundColor(palette.labelColor)
             }
@@ -189,18 +194,18 @@ struct PhoneCheckSheet: View {
             .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(palette.cardBorder, lineWidth: 0.9))
 
             VStack(alignment: .leading, spacing: 12) {
-                step(1, "让手机连上与这台 Mac 相同的 Wi‑Fi")
-                step(2, "用手机相机扫描左侧二维码")
-                step(3, "在打开的页面停留约 10 秒，结果会同时显示在这里")
+                step(1, "将手机和 Mac 连接到同一个可信 Wi-Fi")
+                step(2, "用手机相机扫码，请勿分享二维码")
+                step(3, "阅读数据说明，点「开始体检」后保持页面打开")
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text("等待手机扫码…")
+                    Text("等待手机提交…")
                         .font(ShieldType.body2Semibold)
                         .foregroundColor(palette.inkPrimary)
                     ShieldChip(text: "\(Self.mmss(model.remainingSeconds)) 后失效", icon: "clock", tone: model.remainingSeconds < 60 ? .warn : .neutral, palette: palette)
                 }
                 .padding(.top, 4)
-                Text("只在局域网内直连：若公司 Wi‑Fi 开启设备隔离或代理未放行局域网，手机可能打不开；macOS 询问传入连接时请选择“允许”。")
+                Text("体检会联系外部检测服务，手机结果通过局域网 HTTP 明文传回。关闭窗口可使链接失效并清除本次结果。")
                     .font(ShieldType.caption2Medium)
                     .foregroundColor(palette.subtleLabelColor)
                     .fixedSize(horizontal: false, vertical: true)
@@ -257,7 +262,7 @@ struct PhoneCheckSheet: View {
                     Image(systemName: "iphone.gen3")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundColor(palette.subtleLabelColor)
-                    Text("修改建议和推荐设置已同步显示在手机页面上")
+                    Text("手机只显示比对结果，Mac 出口地址仅在本机显示")
                         .font(ShieldType.caption2Medium)
                         .foregroundColor(palette.subtleLabelColor)
                     Spacer()
@@ -292,8 +297,9 @@ struct PhoneCheckSheet: View {
         let same = r.phone_ip != nil && r.phone_ip == r.mac_ip
         let sameCountry = r.phone_country != nil && r.phone_country == r.mac_country
         let unknown = r.phone_ip == nil || r.mac_ip == nil
-        let tone: ShieldTone = same || sameCountry ? .good : (unknown ? .neutral : .danger)
-        let text = same ? "同一出口" : (sameCountry ? "同一地区" : (unknown ? "无法比对" : "不同国家"))
+        let differentRegion = !unknown && !sameCountry && r.phone_country != nil && r.mac_country != nil
+        let tone: ShieldTone = same ? .good : (unknown ? .neutral : (differentRegion ? .danger : .warn))
+        let text = same ? "同一出口" : (unknown ? "无法比对" : (differentRegion ? "地区不同" : "出口不同"))
         return HStack(spacing: 8) {
             endpoint("手机", r.phone_ip, r.phone_country)
             HStack(spacing: 4) {
@@ -326,15 +332,21 @@ struct PhoneCheckSheet: View {
         let passed = r.items.filter { $0.status == "pass" }
         let unknown = r.items.filter { $0.status != "pass" && $0.status != "warn" && $0.status != "fail" }
         return VStack(alignment: .leading, spacing: 16) {
-            if issues.isEmpty {
+            if issues.isEmpty && unknown.isEmpty && !passed.isEmpty && r.score != nil {
                 HStack(spacing: 10) {
                     Image(systemName: "checkmark.seal.fill").font(.system(size: 16, weight: .semibold)).foregroundColor(palette.safeGreen)
                     Text("没有需要处理的问题").font(ShieldType.body2Semibold).foregroundColor(palette.inkPrimary)
                 }
-            } else {
+            } else if !issues.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     sectionTitle("需要处理", count: issues.count)
                     ForEach(issues, id: \.key) { issueCard($0) }
+                }
+            }
+            if !unknown.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    sectionTitle("未能检测", count: unknown.count)
+                    ForEach(unknown, id: \.key) { unknownRow($0) }
                 }
             }
             if !passed.isEmpty {
@@ -343,12 +355,6 @@ struct PhoneCheckSheet: View {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
                         ForEach(passed, id: \.key) { passTile($0) }
                     }
-                }
-            }
-            if !unknown.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    sectionTitle("未能检测", count: unknown.count)
-                    ForEach(unknown, id: \.key) { unknownRow($0) }
                 }
             }
         }
@@ -426,8 +432,9 @@ struct PhoneCheckSheet: View {
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundColor(palette.subtleLabelColor)
             Text(it.title).font(ShieldType.caption2Semibold).foregroundColor(palette.inkPrimary)
-            Text(it.detail).font(ShieldType.caption2Medium).foregroundColor(palette.labelColor).lineLimit(2)
+            Text(it.detail).font(ShieldType.caption2Medium).foregroundColor(palette.labelColor).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
+            if it.penalty > 0 { Text(Self.trailing(it)).font(ShieldType.caption2Semibold).foregroundColor(palette.labelColor) }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)

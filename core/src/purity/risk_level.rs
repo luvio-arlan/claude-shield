@@ -1,8 +1,7 @@
 //! The ONE exposure-risk scale for every score Claude Shield shows (Mac purity audit, phone check).
 //! Same thresholds, grade letters, labels, tones and one-line verdicts on Mac and phone.
 //!
-//! Copy contract (README「能力边界」): we only judge the NETWORK layer. Headlines may reassure
-//! ("从网络这一层看，被风控的可能性很低") but never promise an account will not be banned.
+//! Ratings describe observed network signals and coverage only.
 
 use serde::{Deserialize, Serialize};
 
@@ -20,7 +19,7 @@ pub struct RiskLevel {
     pub label: String,
     /// `good` | `warn` | `danger` | `unknown` — the only color semantics both UIs use.
     pub tone: String,
-    /// Short form for tight spots (Popover, chips): "极低风险 · 环境几乎无懈可击"
+    /// Short form for tight spots (Popover, chips): "极低风险 · 本次检测未见明显异常"
     pub short: String,
     /// One honest, human sentence for the hero area.
     pub headline: String,
@@ -38,10 +37,10 @@ fn level(grade: &str, label: &str, tone: &str, short_tail: &str, headline: &str)
 
 pub fn level_for(score: u8) -> RiskLevel {
     match score {
-        s if s >= GRADE_S_MIN => level("S", "极低风险", "good", "环境几乎无懈可击", "放心用吧：网络环境几乎挑不出毛病，从网络这一层看，被风控的可能性很低。"),
-        s if s >= GRADE_A_MIN => level("A", "低风险", "good", "干净，可放心使用", "整体很干净，可以正常使用；把提示里的小问题顺手处理掉，会更稳。"),
-        s if s >= GRADE_B_MIN => level("B", "中等风险", "warn", "建议先处理提示项", "有几处细节露了破绽，暂时不至于出事，但建议处理完再登录 Claude。"),
-        s if s >= GRADE_C_MIN => level("C", "较高风险", "danger", "建议立即更换节点", "风险已经偏高，现在登录容易触发风控验证，建议先换节点或按提示修复。"),
+        s if s >= GRADE_S_MIN => level("S", "极低风险", "good", "本次检测未见明显异常", "本次检测未发现明显的网络风险。网络或线路变化后请重新核验。"),
+        s if s >= GRADE_A_MIN => level("A", "低风险", "good", "请关注提示项", "本次网络风险较低，请查看提示项和未完成的检测。"),
+        s if s >= GRADE_B_MIN => level("B", "中等风险", "warn", "建议先处理提示项", "部分检测有异常或证据不足，请查看下方结果并重新检测。"),
+        s if s >= GRADE_C_MIN => level("C", "较高风险", "danger", "请检查线路配置", "本次检测发现较高的网络风险，请先检查出口和线路配置。"),
         _ => level("F", "高风险", "danger", "网络异常，请先排查", "当前网络环境存在明显异常或协议旁路，请先按下方提示逐项修复。"),
     }
 }

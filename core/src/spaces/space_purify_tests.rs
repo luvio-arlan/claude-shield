@@ -2,7 +2,7 @@
 use super::*;
 #[cfg(unix)]
 use crate::profiles::{upsert_profile, ProfileUpsertInput};
-use crate::profiles::DEFAULT_PRIMARY_STORE_UUID;
+use crate::profiles::{active_profile, DEFAULT_PRIMARY_STORE_UUID};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn must_mkdir(p: &Path) {
@@ -581,4 +581,40 @@ fn win_locale_pin_dir_guard_distinguishes_clean_pin_from_dirty_desktop_data() {
     assert!(!is_shield_win_locale_pin_dir(&dir));
 
     fs::remove_dir_all(cfg.home_dir).expect("cleanup temp home");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn reset_only_accepts_the_reviewed_container_and_a_valid_store() {
+    use crate::space_purify_exec::{dispatch_ffi, execute_space_purify};
+    let cfg = temp_cfg("review-binding");
+    let _home = crate::TestTempPath(cfg.home_dir.clone());
+    let sentinel = cfg.home_dir.join(".claude.json");
+    must_write(&sentinel, r#"{"userID":"test"}"#);
+    let scan = scan_space_traces(&cfg, None);
+    let review = serde_json::json!({
+        "profile_id": scan.profile_id, "profile_name": scan.profile_name, "store_uuid": scan.store_uuid,
+        "expected_ip": scan.expected_ip
+    });
+    for key in ["store_uuid", "profile_name", "profile_id", "expected_ip"] {
+        let mut stale = review.clone();
+        stale[key] = "different".into();
+        let out = dispatch_ffi(&cfg, "exec_reviewed", [Some(&stale.to_string()), Some("1"), Some("1")]).unwrap();
+        assert!(!serde_json::from_str::<crate::space_purify::PurifyExecutionReport>(&out).unwrap().ok);
+    }
+    assert!(dispatch_ffi(&cfg, "exec", [None; 3]).is_none());
+    assert!(dispatch_ffi(&cfg, "exec_reviewed", [Some(&review.to_string()), None, None]).is_none());
+    let mut store = crate::profiles::load_profiles_strict(&cfg).unwrap();
+    store.profiles[0].cli_config_dir = Some(cfg.home_dir.join("Documents").display().to_string());
+    for contents in [serde_json::to_string(&store).unwrap(), "{".into()] {
+        must_write(&cfg.config_dir.join("profiles.json"), contents);
+        assert_eq!(scan_space_traces(&cfg, None).risk_grade, "unknown");
+        assert!(!execute_space_purify(&cfg, &Default::default()).ok);
+        assert!(!cfg.config_dir.join(crate::space_purify::PURIFY_INFLIGHT_FILE).exists());
+        assert_eq!(must_read(&sentinel), br#"{"userID":"test"}"#);
+    }
+    fs::remove_file(cfg.config_dir.join("profiles.json")).unwrap();
+    let out = dispatch_ffi(&cfg, "exec_reviewed", [Some(&review.to_string()), Some("1"), Some("1")]).unwrap();
+    let report = serde_json::from_str::<crate::space_purify::PurifyExecutionReport>(&out).unwrap();
+    assert!(report.ok && report.verified_clean, "{}", report.summary);
 }

@@ -4,12 +4,27 @@ source "$(dirname "$0")/toolchain.sh"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
+# Compile the production URL policy, session store and download metadata.
+# Only the session root is redirected into the private temporary test folder.
+{
+  echo "import Foundation"
+  echo "import Darwin"
+  echo "extension AegisTab {"
+  awk '/nonisolated static func canonicalPrivateKey/,/^}$/' "$TOOLCHAIN_ROOT/browser/Sources/AegisTab.swift"
+  awk '/^enum AegisSession \{/,/^}$/ {
+      if (/static var directory:/) {
+          print "    static let directory = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)"
+          redirect = 1
+      } else if (redirect) {
+          if (/^    }/) redirect = 0
+      } else print
+  }' "$TOOLCHAIN_ROOT/browser/Sources/AegisWindowController.swift"
+  awk '/^struct AegisDownloadRecord:/,/^}$/' "$TOOLCHAIN_ROOT/browser/Sources/AegisDownloadsPopover.swift"
+} > "$work/Profile.swift"
+
 cat > "$work/StoreTest.swift" <<'SWIFT'
 import Foundation
 
-enum AegisSession {
-    static let directory = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
-}
 enum AegisAddress {
     static func directURLIfHostLike(_ input: String) -> URL? { URL(string: input) }
 }
@@ -31,6 +46,7 @@ struct AegisStrings {
 
 @main struct StoreTest {
     @MainActor static func main() throws {
+        precondition(AegisSession.directory.path == CommandLine.arguments[1])
         let store = AegisStore.shared
         let fm = FileManager.default
         let fixture = #"{"searchEngine":"bing","favorites":[],"bookmarks":[{"url":"https://example.com","title":"saved","addedAt":1}],"history":[]}"#
@@ -94,11 +110,63 @@ struct AegisStrings {
         }
         let previous = store.history
         for raw in ["https://example.com/oauth", "https://example.com/?code=secret",
-                    "https://example.com/#access_token=x", "http://localhost:8000/callback"] {
+                    "https://example.com/#access_token=x", "http://localhost:8000/callback",
+                    "http://10.1.2.3/", "https://host.local", "file:///private/file",
+                    "https://user:private@example.com/", "https://example.com/reset-password/abc"] {
             store.recordVisit(url: URL(string: raw)!, title: "secret")
         }
         precondition(store.history == previous)
-        print("Aegis store load, early edits, failed read protection and retry passed")
+        let auto = store.suggestions(for: "example.org", openTabs: [], includeSaved: false)
+        precondition(auto.count == 1)
+        let legacy = AegisSession.directory.appendingPathComponent("session.json")
+        let transient = ["https://example.org/login", "https://example.com/?access_token=private",
+                         "http://printer.local/", "https://example.org/#private", "file:///tmp/private"]
+        try JSONSerialization.data(withJSONObject: ["windows": [transient + [visit.absoluteString]]]).write(to: legacy)
+        precondition(AegisSession.load(profileID: "primary") == [[visit]])
+        let cleaned = try String(contentsOf: legacy, encoding: .utf8)
+        precondition(!cleaned.contains("private") && !cleaned.contains("login"))
+        AegisSession.save([transient, [visit.absoluteString]], profileID: "work", sync: true)
+        precondition(AegisSession.load(profileID: "work") == [[visit]])
+        let workURL = AegisSession.fileURL(for: "work")
+        let attrs = try fm.attributesOfItem(atPath: workURL.path)
+        precondition((attrs[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+        precondition(AegisSession.load(profileID: "../work") == nil)
+        AegisSession.save([transient], profileID: "../work", sync: true)
+        precondition(AegisSession.load(profileID: "work") == [[visit]])
+
+        let linked = AegisSession.fileURL(for: "sibling").deletingLastPathComponent()
+        try fm.createSymbolicLink(at: linked, withDestinationURL: workURL.deletingLastPathComponent())
+        precondition(AegisSession.load(profileID: "sibling") == nil)
+        AegisSession.save([], profileID: "sibling", sync: true)
+        precondition(AegisSession.load(profileID: "work") == [[visit]])
+        let alias = try path("alias")
+        try fm.createSymbolicLink(at: alias, withDestinationURL: fresh)
+        store.load(profileID: "alias")
+        store.recordVisit(url: visit, title: "ignore")
+        store.flushSaveSync()
+        precondition(store.loadFailed)
+        let aliasTarget = try fm.destinationOfSymbolicLink(atPath: alias.path)
+        precondition(aliasTarget == fresh.path)
+
+        let first = NSObject(), second = NSObject()
+        let owner = ObjectIdentifier(first)
+        let record = AegisDownloadRecord(id: UUID(), filename: "report", destinationPath: "/tmp/report",
+            sourceURL: transient[1], sourceHost: "example.com", totalBytes: 1, receivedBytes: 0,
+            status: .failed, errorMessage: transient[1], startedAt: Date(), finishedAt: nil)
+        let downloads = AegisProfileFiles.file("downloads.json", profileID: "fresh")
+        precondition(AegisDownloadRecord.readHistory(from: downloads) == [])
+        try AegisProfileFiles.write(Data("{".utf8), to: downloads)
+        precondition(AegisDownloadRecord.readHistory(from: downloads) == nil)
+        try AegisProfileFiles.write(try JSONEncoder().encode([record]), to: downloads)
+        precondition(AegisDownloadRecord.readHistory(from: downloads) == [record])
+        precondition(record.sanitizedForHistory().sourceURL == nil)
+        let encoded = try JSONEncoder().encode(record.sanitizedForHistory())
+        precondition(!String(decoding: encoded, as: UTF8.self).contains("private"))
+        precondition(record.isVisible(privateRecord: true, owner: owner, privateViewer: owner))
+        precondition(!record.isVisible(privateRecord: true, owner: owner, privateViewer: ObjectIdentifier(second)))
+        precondition(!record.isVisible(privateRecord: true, owner: owner, privateViewer: nil))
+        precondition(!record.isVisible(privateRecord: false, owner: nil, privateViewer: owner))
+        print("Aegis store, session filtering, private downloads, link isolation, read failures and retry passed")
     }
 
     static func tryIsDirectory(_ url: URL) -> Bool {
@@ -108,5 +176,6 @@ struct AegisStrings {
 SWIFT
 
 swiftc -target "${TOOLCHAIN_ARCH}-apple-macos${AEGIS_MIN_MACOS}" \
+  "$TOOLCHAIN_ROOT/browser/Sources/AegisProfileFiles.swift" "$work/Profile.swift" \
   "$TOOLCHAIN_ROOT/browser/Sources/AegisStore.swift" "$work/StoreTest.swift" -o "$work/test"
 "$work/test" "$work"

@@ -5,7 +5,7 @@ import SwiftUI
 
 extension ShieldPopoverView {
     var networkTelemetryRow: some View {
-        ServiceRouteDetails(snapshot: vm.snapshot, palette: palette, showsSafe: vm.showsSafe, compact: true)
+        ServiceRouteDetails(snapshot: vm.snapshot, palette: palette, showsSafe: vm.showsSafe, hasCurrentRoute: vm.hasCurrentRoute, compact: true)
     }
 
     var defenseMatrixGrid: some View {
@@ -21,16 +21,11 @@ extension ShieldPopoverView {
                     ok: tzKnown && (fp?.timezone_aligned ?? false),
                     dim: !tzKnown
                 )
-                let wantsAegisOAuth = vm.aegisStatus?.oauth_takeover ?? true
-                let needsRouterAuth = d.oauth_locked && wantsAegisOAuth && !vm.isSystemURLRouterActive
+                let needsRouterAuth = vm.loginTakeover == .needsRouter
                 let loginTile = metricTile(
                     icon: "person.badge.key.fill",
                     title: "Claude 登录",
-                    value: !d.oauth_locked
-                        ? "未接管"
-                        : (wantsAegisOAuth
-                            ? (vm.isSystemURLRouterActive ? "在 Aegis 打开" : "点此授权接管")
-                            : "接管已关闭"),
+                    value: needsRouterAuth ? "点此授权接管" : vm.loginTakeover.rawValue,
                     ok: vm.isDesktopLoginTakeoverVerified
                 )
                 if needsRouterAuth {
@@ -49,8 +44,8 @@ extension ShieldPopoverView {
                 metricTile(
                     icon: "eye.slash.fill",
                     title: "原版防误触",
-                    value: d.original_hidden ? "已安全隐藏" : (d.original_app_exposed ? "暴露在应用栏" : "未安装原版"),
-                    ok: d.original_hidden || !d.original_app_exposed
+                    value: d.original_app_exposed ? "可直接启动" : (d.original_hidden ? "已安全隐藏" : "未安装原版"),
+                    ok: !d.original_app_exposed
                 )
                 metricTile(
                     icon: "cube.transparent.fill",
@@ -63,7 +58,7 @@ extension ShieldPopoverView {
                 metricTile(
                     icon: "desktopcomputer",
                     title: "Claude 桌面版",
-                    value: d.desktop_pid.map { vm.snapshot.desktopUnprotected ? "未绑定 · #\($0)" : "保护中 · #\($0)" } ?? "未运行",
+                    value: d.desktop_pid.map { vm.snapshot.desktopUnprotected ? "未绑定 · #\($0)" : "已绑定 · #\($0)" } ?? "未运行",
                     ok: !vm.snapshot.desktopUnprotected,
                     dim: !vm.snapshot.desktopRunning
                 )
@@ -73,7 +68,7 @@ extension ShieldPopoverView {
                     value: vm.snapshot.hasUnprotectedCLI
                         ? "发现未保护进程"
                         : (vm.snapshot.hasActiveCLI
-                            ? "守护中 · \(d.activeCLIPIDs.count) 进程"
+                            ? "已绑定 · \(d.activeCLIPIDs.count) 进程"
                             : (d.cli_ready ? "本地门禁就绪" : "待配置")),
                     ok: d.cli_ready && !vm.snapshot.hasUnprotectedCLI
                 )

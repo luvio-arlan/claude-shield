@@ -19,15 +19,15 @@ fi
 # Three independent lanes, each fail-fast in its own subshell.
 (
   echo "🦀 [2/6] Running Rust clippy (-D warnings)..."
-  cargo clippy --manifest-path "${REPO_ROOT}/core/Cargo.toml" --all-targets --quiet -- -D warnings
+  cargo clippy --locked --manifest-path "${REPO_ROOT}/core/Cargo.toml" --all-targets --quiet -- -D warnings
 
   echo "🧪 [3/6] Running Rust test suite..."
-  cargo test --manifest-path "${REPO_ROOT}/core/Cargo.toml" --quiet
+  cargo test --locked --manifest-path "${REPO_ROOT}/core/Cargo.toml" --quiet
 
   if [[ -f "${REPO_ROOT}/mobile/core-ffi/Cargo.toml" ]]; then
     echo "📱 [Mobile-FFI] Clippy (-D warnings) & tests for claude-shield-mobile-ffi..."
-    cargo clippy --manifest-path "${REPO_ROOT}/mobile/core-ffi/Cargo.toml" --all-targets --quiet -- -D warnings
-    cargo test --manifest-path "${REPO_ROOT}/mobile/core-ffi/Cargo.toml" --quiet
+    cargo clippy --locked --manifest-path "${REPO_ROOT}/mobile/core-ffi/Cargo.toml" --all-targets --quiet -- -D warnings
+    cargo test --locked --manifest-path "${REPO_ROOT}/mobile/core-ffi/Cargo.toml" --quiet
   fi
 ) &
 rust_pid=$!

@@ -517,7 +517,7 @@ struct LaunchGuardView: View {
     private func verifiedSignalsStrip(_ p: PurityReport) -> some View {
         let dnsInfo: (value: String, tone: ShieldTone) = {
             switch p.dnsStatus {
-            case .clean: return ("零泄露", .good)
+            case .clean: return ("未见异常", .good)
             case .unverified: return ("待复测", .warn)
             case .leaked: return ("存在泄露", .danger)
             }

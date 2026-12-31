@@ -28,6 +28,38 @@ struct AegisDownloadRecord: Codable, Equatable, Identifiable {
     var fileExists: Bool { FileManager.default.fileExists(atPath: destinationPath) }
     var isActive: Bool { status == .inProgress }
 
+    // Missing history is empty. Corrupt or unreadable history must remain
+    // untouched, including when new downloads finish before it can be read.
+    static func readHistory(from url: URL) -> [Self]? {
+        do {
+            return try JSONDecoder().decode([Self].self, from: AegisProfileFiles.read(url))
+        } catch CocoaError.fileReadNoSuchFile {
+            return []
+        } catch {
+            return nil
+        }
+    }
+
+    /// Retries must never replay a signed query, a transient login path or a
+    /// local URL. Older failure descriptions can contain the whole request.
+    func sanitizedForHistory() -> Self {
+        var safe = self
+        if let raw = sourceURL, URL(string: raw).map(AegisTab.canAutoSave) != true {
+            safe.sourceURL = nil
+        }
+        if sourceHost.contains(where: { "/?#@".contains($0) || $0.isWhitespace }) {
+            safe.sourceHost = "网页下载"
+        }
+        if status == .failed { safe.errorMessage = "下载失败，请从原页面重试" }
+        if status == .cancelled { safe.errorMessage = nil }
+        return safe
+    }
+
+    func isVisible(privateRecord: Bool, owner: ObjectIdentifier?, privateViewer: ObjectIdentifier?) -> Bool {
+        if let privateViewer { return privateRecord && owner == privateViewer }
+        return !privateRecord
+    }
+
     var fraction: Double {
         guard totalBytes > 0 else { return status == .completed ? 1.0 : 0.0 }
         return min(1.0, max(0.0, Double(receivedBytes) / Double(totalBytes)))
@@ -43,11 +75,11 @@ struct AegisDownloadsToolbarButton: View {
 
     var body: some View {
         let s = settings.strings
-        let activeCount = downloads.activeCount(isPrivate: model.isPrivate)
-        let progress = downloads.aggregateProgress(isPrivate: model.isPrivate)
+        let activeCount = downloads.activeCount(for: model)
+        let progress = downloads.aggregateProgress(for: model)
         let showUnread = !model.isPrivate && downloads.hasUnreadCompletion
         Button(action: {
-            downloads.markRead()
+            if !model.isPrivate { downloads.markRead() }
             model.downloadsPanelVisible.toggle()
         }) {
             ZStack {
@@ -120,7 +152,7 @@ struct AegisDownloadsPopover: View {
     @StateObject private var folderHover = AegisLocal(false)
 
     private var visibleItems: [AegisDownloadRecord] {
-        downloads.visibleItems(isPrivate: model.isPrivate)
+        downloads.visibleItems(for: model)
     }
 
     private var filteredItems: [AegisDownloadRecord] {
@@ -137,7 +169,7 @@ struct AegisDownloadsPopover: View {
 
     var body: some View {
         let s = settings.strings
-        let activeCount = downloads.activeCount(isPrivate: model.isPrivate)
+        let activeCount = downloads.activeCount(for: model)
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -182,7 +214,7 @@ struct AegisDownloadsPopover: View {
 
                 if hasFinishedHistory {
                     ShieldGhostButton(title: s.clear, palette: palette) {
-                        downloads.clearHistory(isPrivate: model.isPrivate)
+                        downloads.clearHistory(for: model)
                     }
                     .fixedSize()
                     .help(s.downloadsClearHelp)
@@ -268,7 +300,7 @@ struct AegisDownloadsPopover: View {
         .padding(16)
         .frame(width: 392)
         .onAppear {
-            downloads.markRead()
+            if !model.isPrivate { downloads.markRead() }
             downloads.refreshFileAvailability()
         }
     }

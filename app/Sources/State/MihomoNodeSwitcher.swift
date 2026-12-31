@@ -73,8 +73,7 @@ final class MihomoNodeSwitcher: ObservableObject {
     private var lastEvaluation = Date.distantPast
     private var isEvaluating = false
     private var hadDegradedSignal = false
-    private var currentNode: String?
-    private var lastVerifiedCountryByProfile: [String: String] = [:]
+    private var lastVerifiedCountryByProfile: [String: (ip: String, country: String)] = [:]
 
     private init() {
         autoSwitchEnabled = UserDefaults.standard.object(forKey: Self.autoKey) as? Bool ?? false
@@ -98,9 +97,8 @@ final class MihomoNodeSwitcher: ObservableObject {
 
     // MARK: Controller access (local only; transport + whitelist in core/src/mihomo_ctl.rs)
 
-    private func request(_ path: String, method: String = "GET", body: Data? = nil) async -> (Int, Data)? {
-        let bodyText = body.flatMap { String(data: $0, encoding: .utf8) }
-        let r = await Task.detached(priority: .utility) { CoreWorkerClient.shared.mihomoRequest(method: method, path: path, body: bodyText) }.value
+    private func request(_ path: String) async -> (Int, Data)? {
+        let r = await Task.detached(priority: .utility) { CoreWorkerClient.shared.mihomoRequest(method: "GET", path: path, body: nil) }.value
         guard let r, r.status > 0 else { return nil }
         return (Int(r.status), Data(r.body.utf8))
     }
@@ -221,18 +219,23 @@ final class MihomoNodeSwitcher: ObservableObject {
 
     private func evaluateIfDue() {
         guard let vm else { return }
-        guard autoSwitchEnabled || vm.profileStore?.activeProfile?.mihomo_group?.isEmpty == false else { return }
+        guard let profile = vm.profileStore?.activeProfile, profile.id == vm.profileStore?.active_profile_id,
+              profile.proxy_port > 0, autoSwitchEnabled || profile.mihomo_group?.isEmpty == false else { return }
         let snap = vm.snapshot
-        let profileKey = vm.profileStore?.active_profile_id ?? "primary"
+        guard profile.expected_ip == snap.expected_ip, profile.proxy_port == snap.proxy_port else { return }
+        let revision = vm.launchCheckRevision
+        let epoch = vm.gateEpoch
+        let profileKey = profile.store_uuid
         if snap.isSafe,
            let loc = (snap.claude_edge.loc ?? snap.tun.loc)?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
            loc.count == 2 {
-            lastVerifiedCountryByProfile[profileKey] = loc
+            lastVerifiedCountryByProfile[profileKey] = (profile.expected_ip, loc)
         }
-        guard !isEvaluating, !isSwitching, !vm.isSystemAsleep, vm.isPathSatisfied,
+        guard !isEvaluating, !isSwitching, !vm.isSystemAsleep, vm.isPathSatisfied, !vm.isReconnectingNode,
+              !vm.isMutatingProfile, !vm.liveExit.adoptPending, vm.gateStatus?.mode != "paused",
               Date().timeIntervalSince(lastEvaluation) >= Self.evaluateEvery,
               !vm.spaceTransitionActive else { return }
-        let purity = vm.purity.flatMap { ($0.exit_ip == snap.expected_ip || $0.exit_ip == snap.proxy.ip) ? $0 : nil }
+        let purity = vm.purity.flatMap { vm.purityRevision == revision && $0.exit_ip == snap.expected_ip ? $0 : nil }
         let latencyBad = snap.api_latency.grade == "C" || (snap.api_latency.warm_rtt_ms ?? 0) >= 1000
         let purityBad = purity?.combined_fraud_score != nil && (purity?.purity_score ?? 100) < 75
         let exitBad = !(snap.proxy.reachable && snap.claude_edge.reachable)
@@ -244,16 +247,12 @@ final class MihomoNodeSwitcher: ObservableObject {
         lastEvaluation = Date()
         isEvaluating = true
         let resolvedCountry: String? = {
-            if let live = (snap.claude_edge.loc ?? snap.tun.loc)?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
-               live.count == 2 {
-                return live
+            if let cached = lastVerifiedCountryByProfile[profileKey], cached.ip == profile.expected_ip {
+                return cached.country
             }
-            if let cached = lastVerifiedCountryByProfile[profileKey] {
-                return cached
-            }
-            if let pCC = purity?.country_code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
-               pCC.count == 2 {
-                return pCC
+            if let purity, purity.dual_channel_match, purity.claude_edge_match, purity.region_supported {
+                let country = purity.country_code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                if country.count == 2 { return country }
             }
             return nil
         }()
@@ -261,7 +260,6 @@ final class MihomoNodeSwitcher: ObservableObject {
             defer { isEvaluating = false }
             guard let g = await discoverGroup() else { return }
             detectedGroup = g.group
-            currentNode = g.now
             var input: [String: Any] = [
                 "group": g.group, "current": g.now,
                 "candidates": g.all.map { ["name": $0] },
@@ -287,26 +285,23 @@ final class MihomoNodeSwitcher: ObservableObject {
             }
             input["candidates"] = timed
             input["stage"] = "decide"
-            let originProfile = profileKey
             let originNode = g.now
             guard let decision = await planAsync(input) else { return }
             guard let currentVM = self.vm,
-                  (currentVM.profileStore?.active_profile_id ?? "primary") == originProfile,
-                  !currentVM.isSystemAsleep,
-                  !currentVM.spaceTransitionActive,
-                  !self.isSwitching else { return }
+                  revision == currentVM.launchCheckRevision, epoch == currentVM.gateEpoch,
+                  currentVM.profileStore?.activeProfile == profile, currentVM.isPathSatisfied,
+                  !currentVM.isSystemAsleep, !currentVM.spaceTransitionActive, !currentVM.isMutatingProfile,
+                  !currentVM.liveExit.adoptPending, currentVM.gateStatus?.mode != "paused",
+                  !currentVM.isReconnectingNode, !self.isSwitching else { return }
             switch decision.action {
             case "switch":
                 guard self.autoSwitchEnabled else { return }
                 if let target = decision.target, let country = resolvedCountry {
-                    if let freshGroup = await selector(g.group), freshGroup.now != originNode {
-                        return
-                    }
-                    await performSwitch(group: g.group, from: originNode, to: target, country: country, announce: decision.message)
+                    await performSwitch(group: g.group, from: originNode, to: target, country: country, profile: profile)
                 }
             case "notify":
                 currentVM.showToast(decision.message)
-                ShieldEventsStore.notifySystem(title: "Claude Shield 节点提醒", body: decision.message)
+                ShieldEventsStore.notifySystem(title: "Claude Shield 节点提醒", body: "节点状态发生变化，请打开控制台核对线路。")
             default:
                 break
             }
@@ -331,39 +326,20 @@ final class MihomoNodeSwitcher: ObservableObject {
     // MARK: Switch (fail closed)
 
     /// Only ever called with a target chosen by the Rust same-region plan.
-    private func performSwitch(group: String, from: String, to: String, country: String, announce: String) async {
+    private func performSwitch(group: String, from: String, to: String, country: String, profile: IdentityProfileModel) async {
         isSwitching = true
         defer { isSwitching = false }
-        let begin = await Task.detached { CoreWorkerClient.shared.beginNodeSwitch(group: group, from: from, to: to, country: country) }.value
-        guard begin?.ok == true else { return }
-        vm?.showToast(announce)
-        let body = try? JSONSerialization.data(withJSONObject: ["name": to])
-        let put = await request("/proxies/\(Self.encode(group))", method: "PUT", body: body)
-        var putOK = put.map { (200..<300).contains($0.0) } ?? false
-        if putOK, group != "GLOBAL", let mode = (await json("/configs")?["mode"] as? String)?.lowercased(), mode == "global" {
-            let gNode = await request("/proxies/GLOBAL", method: "PUT", body: body)
-            if !(gNode.map { (200..<300).contains($0.0) } ?? false) {
-                let gGroup = await request("/proxies/GLOBAL", method: "PUT", body: try? JSONSerialization.data(withJSONObject: ["name": group]))
-                putOK = gGroup.map { (200..<300).contains($0.0) } ?? false
-            }
-        }
-        var result: NodeSwitchOutcomeModel?
-        if putOK {
-            try? await Task.sleep(nanoseconds: 2_500_000_000)
-            result = await Task.detached { CoreWorkerClient.shared.completeNodeSwitch() }.value
-        }
-        if result?.ok != true {
-            _ = await request("/proxies/\(Self.encode(group))", method: "PUT", body: try? JSONSerialization.data(withJSONObject: ["name": from]))
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
-            let restored = await Task.detached { CoreWorkerClient.shared.restoreNodeSwitch() }.value
-            let why = result?.message ?? "无法切换节点"
-            vm?.showToast("\(why)。\(restored?.message ?? "已保持断开，等待出口恢复")")
-        } else if let msg = result?.message {
-            currentNode = to
-            let freshStore = await Task.detached(priority: .utility) { CoreWorkerClient.shared.fetchProfiles() }.value
+        vm?.showToast("正在检查同地区的备用节点…")
+        let result = await Task.detached {
+            CoreWorkerClient.shared.runNodeSwitch(profile: profile, group: group, from: from, to: to, country: country)
+        }.value
+        let freshStore = await Task.detached(priority: .utility) { CoreWorkerClient.shared.fetchProfiles() }.value
+        if vm?.profileStore?.activeProfile == profile {
             if let freshStore { vm?.profileStore = freshStore }
-            vm?.showToast(msg)
-            ShieldEventsStore.notifySystem(title: "Claude Shield 已自动换节点", body: msg)
+            vm?.showToast(result?.message ?? "未收到切换结果，请核对断线保护状态")
+            if result?.ok == true {
+                ShieldEventsStore.notifySystem(title: "Claude Shield 已自动换节点", body: "已完成节点切换，可在控制台查看当前出口。")
+            }
         }
         if let monitor = vm?.mihomoMonitor {
             await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
@@ -393,7 +369,6 @@ final class MihomoNodeSwitcher: ObservableObject {
         Task {
             guard let live = await discoverGroup() else { return }
             detectedGroup = live.group
-            currentNode = live.now
             // Only record reputation when live telemetry is safe and matches this report's exit IP.
             guard let snap = vm?.snapshot, snap.isSafe, snap.proxy.reachable, !snap.proxy.ip.isEmpty, snap.proxy.ip == ip else {
                 return

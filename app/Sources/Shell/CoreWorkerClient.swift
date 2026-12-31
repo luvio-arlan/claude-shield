@@ -319,15 +319,23 @@ final class CoreWorkerClient: @unchecked Sendable {
         return inputJSON.withCString { decodeFFI(claude_shield_node_switch_plan_json($0), as: NodeSwitchPlanModel.self) }
     }
 
-    func beginNodeSwitch(group: String, from: String, to: String, country: String) -> NodeSwitchOutcomeModel? {
-        guard isSafeCStr(group), isSafeCStr(from), isSafeCStr(to), isSafeCStr(country) else { return nil }
-        return group.withCString { g in from.withCString { f in to.withCString { t in country.withCString { c in
-            decodeFFI(claude_shield_node_switch_begin_json(g, f, t, c), as: NodeSwitchOutcomeModel.self)
-        } } } }
+    func runNodeSwitch(profile: IdentityProfileModel, group: String, from: String, to: String, country: String) -> NodeSwitchOutcomeModel? {
+        struct Request: Encodable {
+            let profile: IdentityProfileModel
+            let group, from, to, country: String
+        }
+        let request = Request(profile: profile, group: group, from: from, to: to, country: country)
+        guard let data = try? JSONEncoder().encode(request) else { return nil }
+        return String(decoding: data, as: UTF8.self).withCString {
+            decodeFFI(claude_shield_node_switch_run_json($0), as: NodeSwitchOutcomeModel.self)
+        }
     }
 
-    func completeNodeSwitch() -> NodeSwitchOutcomeModel? {
-        decodeFFI(claude_shield_node_switch_complete_json(), as: NodeSwitchOutcomeModel.self)
+    func reconnectBoundNode(_ profile: IdentityProfileModel) -> NodeSwitchOutcomeModel? {
+        guard let data = try? JSONEncoder().encode(profile) else { return nil }
+        return String(decoding: data, as: UTF8.self).withCString {
+            decodeFFI(claude_shield_reconnect_bound_json($0), as: NodeSwitchOutcomeModel.self)
+        }
     }
 
     func restoreNodeSwitch() -> NodeSwitchOutcomeModel? {
@@ -362,12 +370,16 @@ final class CoreWorkerClient: @unchecked Sendable {
     }
 
     func executeSpacePurify(
-        profileID: String?,
+        reviewed: PurifyScanReportModel,
         preserveCLIAssets: Bool,
         preserveAegisBookmarks: Bool
     ) -> PurifyExecutionReportModel? {
-        decodeFFI(
-            purify("exec", [profileID, preserveCLIAssets ? "1" : "0", preserveAegisBookmarks ? "1" : "0"]),
+        let scope = ["profile_id": reviewed.profile_id, "profile_name": reviewed.profile_name,
+                     "store_uuid": reviewed.store_uuid, "expected_ip": reviewed.expected_ip]
+        guard let data = try? JSONSerialization.data(withJSONObject: scope),
+              let json = String(data: data, encoding: .utf8) else { return nil }
+        return decodeFFI(
+            purify("exec_reviewed", [json, preserveCLIAssets ? "1" : "0", preserveAegisBookmarks ? "1" : "0"]),
             as: PurifyExecutionReportModel.self
         )
     }

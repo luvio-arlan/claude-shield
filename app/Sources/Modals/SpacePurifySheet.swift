@@ -30,7 +30,7 @@ struct SpacePurifySheet: View {
         }
     }
 
-    private let stageLabels = ["痕迹透视", "空间净尘", "换新出口", "澄明启程"]
+    private let stageLabels = ["本机检查", "清理数据", "核对出口", "清理结果"]
 
     private var resolvedGroup: String? {
         if let g = purify.selectedGroup, nodeSwitcher.groupNodes[g] != nil { return g }
@@ -130,7 +130,7 @@ struct SpacePurifySheet: View {
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text("空间净尘 · \(profile.name)")
+                    Text("重置环境 · \(profile.name)")
                         .font(ShieldType.title3)
                         .foregroundColor(palette.inkPrimary)
                     ShieldTitleBadge(
@@ -140,7 +140,7 @@ struct SpacePurifySheet: View {
                         palette: palette
                     )
                 }
-                Text("旧账号的经历留在过去就好——先彻底清净本机关联痕迹，再以全新身份稳妥启程")
+                Text("扫描仅检查本机。清理会结束会话并重置浏览数据，请先保存工作。")
                     .font(ShieldType.captionRegular)
                     .foregroundColor(palette.labelColor)
             }
@@ -218,7 +218,7 @@ struct SpacePurifySheet: View {
             if !profile.is_primary {
                 ShieldStatusLine(
                     tone: .good,
-                    text: "仅清理「\(profile.name)」专属隔离目录，不会影响你的主空间或其他账号",
+                    text: "清理范围为「\(profile.name)」的本地会话、配置及相关缓存",
                     palette: palette
                 )
             }
@@ -244,7 +244,7 @@ struct SpacePurifySheet: View {
         VStack(alignment: .leading, spacing: 16) {
             ShieldStatusLine(
                 tone: .good,
-                text: "本机空间已净零（全新容器 \(purify.executionReport?.shortNewStoreID ?? "")）——现在为新账号切换全新出口",
+                text: "继续前请核对当前空间的网络出口。",
                 palette: palette
             )
 
@@ -328,7 +328,7 @@ struct SpacePurifySheet: View {
                             nodeMeta: nodeSwitcher.nodeMeta,
                             occupiedNodes: othersOccupied,
                             avoidNode: profile.mihomo_node,
-                            placeholder: "选择全新代理节点…",
+                            placeholder: "选择代理节点…",
                             allowUnbound: false,
                             isLoading: nodeSwitcher.isLoadingGroups,
                             palette: palette,
@@ -403,7 +403,7 @@ struct SpacePurifySheet: View {
 
             ShieldStatusLine(
                 tone: .info,
-                text: "优先选用 A/S 级原生或独享干净节点，避开刚净尘的旧 IP 及同 /24 商业代理网段",
+                text: "新绑定会替换当前空间的出口。确认网络与系统通道一致后再保存。",
                 palette: palette
             )
 
@@ -447,7 +447,7 @@ struct SpacePurifySheet: View {
                         .padding(.top, 4)
 
                     VStack(spacing: 4) {
-                        Text(clean ? "空间已澄明，随时安心启程" : "空间清理已收尾")
+                        Text(clean ? "本地清理已复查" : "仍有项目待核对")
                             .font(ShieldType.title2)
                             .foregroundColor(palette.inkPrimary)
                         Text(rep?.summary ?? "本机关联痕迹已处理完成")
@@ -459,7 +459,7 @@ struct SpacePurifySheet: View {
                     HStack(spacing: 0) {
                         receiptCell(label: "清除痕迹", value: "\(rep?.removed_items ?? 0) 项 · \(SpacePurifyState.formatBytes(rep?.freed_bytes ?? 0))")
                         Rectangle().fill(palette.dividerColor).frame(width: 1, height: 28)
-                        receiptCell(label: "全新容器", value: rep?.shortNewStoreID ?? "已换发")
+                        receiptCell(label: "全新容器", value: rep?.shortNewStoreID ?? "未确认")
                         Rectangle().fill(palette.dividerColor).frame(width: 1, height: 28)
                         receiptCell(label: "当前出口", value: activeIP ?? (purify.targetProfile?.expected_ip ?? profile.expected_ip))
                     }
@@ -471,13 +471,9 @@ struct SpacePurifySheet: View {
             .clipShape(RoundedRectangle(cornerRadius: ShieldRadius.card, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: ShieldRadius.card, style: .continuous).strokeBorder(palette.safeGreen.opacity(0.28), lineWidth: 0.9))
 
-            PurifyHonestChecklist(
+            ResetSummary(
                 localVerifiedClean: clean,
                 newExitIP: activeIP,
-                checkedNewIP: $purify.checkedNewIP,
-                checkedPayment: $purify.checkedNewPayment,
-                checkedPhoneEmail: $purify.checkedNewPhoneEmail,
-                checkedWarmupPace: $purify.checkedWarmupPace,
                 palette: palette
             )
         }
@@ -511,9 +507,9 @@ struct SpacePurifySheet: View {
                     purify.runScan(profileID: profile.id)
                 }
                 ShieldPrimaryButton(
-                    title: "立即净尘并换新容器",
+                    title: "查看清理确认…",
                     icon: "sparkles",
-                    isEnabled: purify.scanReport != nil && !purify.isScanning,
+                    isEnabled: purify.canReset,
                     height: 34,
                     palette: palette
                 ) {
@@ -532,7 +528,7 @@ struct SpacePurifySheet: View {
                     }
                     Spacer()
                     ShieldPrimaryButton(
-                        title: "下一步：切换全新出口",
+                        title: "下一步，核对出口",
                         icon: "arrow.right",
                         height: 34,
                         palette: palette
@@ -542,7 +538,7 @@ struct SpacePurifySheet: View {
                 }
 
             case .rotateExit:
-                ShieldGhostButton(title: "暂缓更换，先看清单", palette: palette) {
+                ShieldGhostButton(title: "稍后更换", palette: palette) {
                     withAnimation(ShieldMotion.modalEase) { purify.stage = .complete }
                 }
                 Spacer()
@@ -551,7 +547,7 @@ struct SpacePurifySheet: View {
                         ? "不能复用旧出口，请换节点"
                         : (purify.isMeasuredExitBurnedSubnet
                             ? "仍要绑定这个同段出口"
-                            : (purify.isMeasuredExitFresh ? "绑定这个全新出口" : "先探测全新出口")),
+                            : (purify.isMeasuredExitFresh ? "绑定此出口" : "先检测出口")),
                     icon: purify.isMeasuredExitBurnedExact ? "nosign" : "checkmark.shield.fill",
                     isLoading: purify.isApplyingExit,
                     isEnabled: purify.measuredExit?.ok == true && !purify.isMeasuringExit && !purify.isMeasuredExitBurnedExact && !purify.isApplyingExit,
@@ -572,7 +568,7 @@ struct SpacePurifySheet: View {
                 }
                 Spacer()
                 ShieldPrimaryButton(
-                    title: "打开全新 Aegis 前往 Claude",
+                    title: "打开 Aegis",
                     icon: "globe",
                     height: 34,
                     palette: palette

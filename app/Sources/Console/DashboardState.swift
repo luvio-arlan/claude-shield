@@ -78,7 +78,7 @@ final class SetupWizardState: ObservableObject {
     }
 
     func applyOnboarding(vm: ShieldViewModel) {
-        guard validateNetworkStep() else { return }
+        guard !isApplying, validateNetworkStep() else { return }
         let ip = expectedIP.trimmingCharacters(in: .whitespacesAndNewlines)
         let tz = targetTZ.trimmingCharacters(in: .whitespacesAndNewlines)
         let port = Int(proxyPortText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 7897
@@ -142,11 +142,7 @@ final class SetupWizardState: ObservableObject {
                 vm.pfStatus = freshPf
                 if let freshProfiles { vm.profileStore = freshProfiles }
                 if let freshAegis { vm.applyAegisStatus(freshAegis) }
-                if freshAegis?.oauth_takeover ?? true {
-                    SystemURLRouter.registerAsDefaultRouterIfNeeded { _ in
-                        Task { @MainActor in vm.refreshSystemURLRouterStatus() }
-                    }
-                }
+                // A default browser change requires a separate, visible choice on the completion page.
                 vm.refreshSystemURLRouterStatus()
                 vm.ensureConfigWatchers()
                 vm.refresh(force: true, mode: .full, resetPool: true)

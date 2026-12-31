@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Unified single entry point for Claude Shield: dev | lint | test | build | release | clean | hooks
+# Unified single entry point for Claude Shield: dev | lint | audit | test | build | release | clean | hooks
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -11,6 +11,7 @@ usage() {
 Usage: ./scripts/shield.sh <command> [args...]
   dev                 Rebuild and live-reload Claude Shield on this machine
   lint                Run all static guardrails, clippy, swiftc typecheck
+  audit               Check both Cargo.lock files against RustSec (online)
   test                Run macOS quality checks and Rust tests
   build [X.Y.Z]       Run full quality gate and build release artifacts
   release <X.Y.Z>     Sync version, update CHANGELOG, run full gate, tag & push release
@@ -23,7 +24,7 @@ cmd="${1:-help}"
 shift || true
 
 case "${cmd}" in
-  dev|lint|test|build|release)
+  dev|lint|audit|test|build|release)
     [[ "$(uname -s)" == Darwin ]] || { echo "Claude Shield requires macOS." >&2; exit 1; }
     ;;
 esac
@@ -34,10 +35,13 @@ case "${cmd}" in
     ;;
   lint)
     python3 "${SCRIPT_DIR}/garden-guard.py"
-    cargo clippy --manifest-path core/Cargo.toml --all-targets --quiet -- -D warnings
-    cargo clippy --manifest-path mobile/core-ffi/Cargo.toml --all-targets --quiet -- -D warnings
+    cargo clippy --locked --manifest-path core/Cargo.toml --all-targets --quiet -- -D warnings
+    cargo clippy --locked --manifest-path mobile/core-ffi/Cargo.toml --all-targets --quiet -- -D warnings
     bash -c 'source scripts/toolchain.sh && shield_swiftc -typecheck && aegis_swiftc -typecheck'
     echo "✅ shield lint passed."
+    ;;
+  audit)
+    exec "${SCRIPT_DIR}/audit-deps.sh"
     ;;
   test)
     exec "${SCRIPT_DIR}/check.sh" "$@"

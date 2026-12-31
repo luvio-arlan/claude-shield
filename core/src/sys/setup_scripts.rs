@@ -1,6 +1,7 @@
 //! Shell wrappers and LaunchAgent plist templates rendered by `setup.rs`.
 
-#[cfg(unix)] use crate::setup::xml_escape;
+#[cfg(unix)]
+use crate::setup::xml_escape;
 
 /// OAuth interceptor placed first on PATH for Claude Code sessions (`open` / `$BROWSER`).
 /// Strictly matches Claude/Anthropic hosts or known OAuth IdPs carrying Claude redirect targets,
@@ -26,7 +27,7 @@ for arg in "$@"; do
   if is_claude_oauth_arg "${arg}"; then
     CORE="$HOME/.local/bin/claude-shield-core"
     if [[ -x "${CORE}" ]]; then
-      if OUT="$("${CORE}" aegis open-oauth --url "${arg}" --json 2>/dev/null)"; then
+      if OUT="$(printf '%s' "${arg}" | "${CORE}" aegis open-oauth --url-stdin --json 2>/dev/null)"; then
         if [[ "${OUT}" == *'"action":"opened"'* ]]; then
           printf '\n\033[1;32m🛡️ [Claude Shield] 已在 Aegis 独立浏览器中打开授权页\033[0m\n' >&2
           exit 0
@@ -40,7 +41,8 @@ done
 exec /usr/bin/open "$@"
 "#;
 
-#[cfg(unix)] pub(crate) fn render_guard_sh(clean_ip: &str, proxy_port: u16, gate_port: u16, clean_tz: &str) -> String {
+#[cfg(unix)]
+pub(crate) fn render_guard_sh(clean_ip: &str, proxy_port: u16, gate_port: u16, clean_tz: &str) -> String {
     format!(
         r#"# Claude Shield Managed Wrapper (safe to source in interactive shells)
 EXPECTED_IP="${{EXPECTED_IP:-$(tr -d '[:space:]' < "$HOME/.config/claude-guard/expected_ip" 2>/dev/null || echo "{ip}")}}"
@@ -96,7 +98,8 @@ export_claude_env() {{
     )
 }
 
-#[cfg(unix)] pub(crate) fn render_cli_wrapper(real_claude: &str) -> String {
+#[cfg(unix)]
+pub(crate) fn render_cli_wrapper(real_claude: &str) -> String {
     format!(
         r#"#!/usr/bin/env bash
 # Claude Shield Managed Wrapper
@@ -112,7 +115,8 @@ exec "$HOME/.local/bin/claude-shield-core" exec-cli "${{REAL_CLAUDE}}" "$@"
 }
 
 /// Radar LaunchAgent plist (`AbandonProcessGroup=true` keeps detached updater helper alive across app restart).
-#[cfg(unix)] pub(crate) fn render_radar_plist(app_bundle_path: &str) -> String {
+#[cfg(unix)]
+pub(crate) fn render_radar_plist(app_bundle_path: &str) -> String {
     let app_exec = format!("{}/Contents/MacOS/ClaudeShield", app_bundle_path.trim_end_matches('/'));
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -136,7 +140,8 @@ exec "$HOME/.local/bin/claude-shield-core" exec-cli "${{REAL_CLAUDE}}" "$@"
     )
 }
 
-#[cfg(unix)] pub(crate) fn render_patrol_plist(core_path: &str, log_path: &str) -> String {
+#[cfg(unix)]
+pub(crate) fn render_patrol_plist(core_path: &str, log_path: &str) -> String {
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -163,4 +168,37 @@ exec "$HOME/.local/bin/claude-shield-core" exec-cli "${{REAL_CLAUDE}}" "$@"
         core = xml_escape(core_path),
         log = xml_escape(log_path)
     )
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(target_os = "macos")]
+    use super::OAUTH_INTERCEPTOR_SCRIPT;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn managed_oauth_handoff_uses_stdin_and_never_prints_the_url() -> Result<(), Box<dyn std::error::Error>> {
+        let home = crate::TestTempPath(std::env::temp_dir().join(format!("shield-pipe-{}", std::process::id())));
+        let bin = home.join(".local/bin");
+        std::fs::create_dir_all(&bin)?;
+        let shim = bin.join("open");
+        crate::setup::write_executable(&shim, OAUTH_INTERCEPTOR_SCRIPT)?;
+        crate::setup::write_executable(
+            &bin.join("claude-shield-core"),
+            r#"#!/bin/bash
+set -eu
+[[ "$*" == "aegis open-oauth --url-stdin --json" ]]
+[[ "$(cat)" == 'https://claude.ai/oauth?code=private-marker&state=%26' ]]
+echo '{"action":"opened"}'
+"#,
+        )?;
+        let output = std::process::Command::new(shim)
+            .env("HOME", &home.0)
+            .arg("https://claude.ai/oauth?code=private-marker&state=%26")
+            .output()?;
+        assert!(output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("private-marker"));
+        Ok(())
+    }
 }

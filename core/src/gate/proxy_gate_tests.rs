@@ -82,6 +82,34 @@ pub(crate) mod suite {
     }
 
     #[tokio::test]
+    async fn manual_pause_survives_a_new_boot_and_blocks_automatic_restore() {
+        let dir = crate::TestTempPath(std::env::temp_dir().join(format!("cs-pause-{}", std::process::id())));
+        let cfg = ShieldConfig::from_home(dir.to_path_buf());
+        std::fs::create_dir_all(&cfg.config_dir).unwrap();
+        std::fs::write(cfg.config_dir.join("gate_mode.state"), "boot=prior|paused:manual_pause\n").unwrap();
+        let rt = GateRuntime::new_for_config(&cfg);
+        assert_eq!(rt.fast_control().0, GateMode::Paused);
+        assert_eq!(rt.current_reason().as_deref(), Some("manual_pause"));
+        assert!(!rt.try_open_auto_async(None, None).await.unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gate_state_requires_a_bounded_regular_file() {
+        let dir = crate::TestTempPath(std::env::temp_dir().join(format!("cs-state-{}", std::process::id())));
+        let cfg = ShieldConfig::from_home(dir.to_path_buf());
+        std::fs::create_dir_all(&cfg.config_dir).unwrap();
+        let path = cfg.config_dir.join("gate_mode.state");
+        let other = dir.join("other");
+        std::fs::write(&other, "frozen_sleep:exit_verifying").unwrap();
+        std::os::unix::fs::symlink(other, &path).unwrap();
+        assert_eq!(GateRuntime::new_for_config(&cfg).current_reason().as_deref(), Some("state_corrupt"));
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(path, format!("frozen_sleep:exit_verifying{}", " ".repeat(16384))).unwrap();
+        assert_eq!(GateRuntime::new_for_config(&cfg).current_reason().as_deref(), Some("state_corrupt"));
+    }
+
+    #[tokio::test]
     async fn rapid_switch_shutdown_before_first_accept_is_sticky() {
         let (_, rt, srv) = spawn_gate_for_test("shutdown").await;
         rt.trigger_shutdown();
@@ -324,6 +352,7 @@ pub(crate) mod suite {
             assert!(!send("trip_switch", owner).await.unwrap().ok);
             assert!(send("pause_switch", owner).await.unwrap().ok);
             assert!(!send("open_switch", "space_probe").await.unwrap().ok);
+            assert!(!send("resume_manual", "space_switch").await.unwrap().ok);
             assert!(!send("trip_switch", "space_probe").await.unwrap().ok);
             assert!(send("open_switch", owner).await.unwrap().ok);
             assert!(send("pause_switch", owner).await.unwrap().ok);

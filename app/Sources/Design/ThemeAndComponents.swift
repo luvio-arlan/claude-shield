@@ -85,8 +85,8 @@ extension ShieldViewModel {
         }
         if showsSafe {
             return ShieldStatusPresentation(
-                tone: .good, title: "防护正常运行", heroTitle: "防护正常运行",
-                badge: "正常", dot: true
+                tone: .good, title: "防护正常运行", heroTitle: "线路防护正常",
+                badge: "出口已核验", dot: true
             )
         }
         let currentGateMode = gateStatus?.mode ?? snapshot.defenses.gateModeValue
@@ -142,8 +142,8 @@ extension ShieldViewModel {
             let urgent = copy.isDrift || (snapshot.anyClaudeRunning && !isPaused)
             return ShieldStatusPresentation(
                 tone: urgent ? .danger : .warn,
-                title: isPaused ? "已静默暂停访问" : copy.title,
-                heroTitle: isPaused ? "已静默暂停 Claude 访问" : "\(copy.title)，已保护通道",
+                title: isPaused ? "连接已暂停" : copy.title,
+                heroTitle: isPaused ? "受保护的连接已暂停" : "\(copy.title)，已保护通道",
                 badge: isPaused ? "已暂停" : "已秒断",
                 dot: !isPaused
             )

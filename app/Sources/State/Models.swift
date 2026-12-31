@@ -234,6 +234,7 @@ struct PurityReport: Codable, Sendable {
     let combined_fraud_score: Int?
     let dns_proxy: DnsProbeModel
     let dns_tun: DnsProbeModel
+    let dns_verified: Bool?
     let dns_leak: Bool
     let dns_ecs_leak: Bool?
     let ipv6_rules_verified: Bool?
@@ -276,7 +277,7 @@ enum DnsAuditStatus: Equatable, Sendable {
 
     var dashboardLabel: String {
         switch self {
-        case .clean: return "零泄露"
+        case .clean: return "未见异常"
         case .unverified: return "待复测"
         case .leaked: return "检测到泄露!"
         }
@@ -284,7 +285,7 @@ enum DnsAuditStatus: Equatable, Sendable {
 
     var compactLabel: String {
         switch self {
-        case .clean: return "零泄露"
+        case .clean: return "未见异常"
         case .unverified: return "待复测"
         case .leaked: return "泄露!"
         }
@@ -292,13 +293,14 @@ enum DnsAuditStatus: Equatable, Sendable {
 }
 
 extension PurityReport {
-    /// Mirrors Rust `is_dns_verified`: BOTH proxy and TUN DNS probes must return geo data.
+    /// The core validates addresses and locations. Legacy reports lack this evidence.
     var dnsVerified: Bool {
-        dns_proxy.geo != nil && dns_tun.geo != nil
+        dns_verified == true && dns_proxy.geo != nil && dns_tun.geo != nil
+            && dns_proxy.ip != nil && dns_tun.ip != nil
     }
 
     var dnsStatus: DnsAuditStatus {
-        if dns_leak || (dns_ecs_leak ?? false) { return .leaked }
+        if dns_leak || dns_proxy.leaked || dns_tun.leaked || (dns_ecs_leak ?? false) { return .leaked }
         return dnsVerified ? .clean : .unverified
     }
 

@@ -139,10 +139,7 @@ extension ShieldViewModel {
                 )
             }
             if result.hasUnprotectedCLI {
-                killUnprotectedCLI(
-                    pids: result.defenses.unprotected_cli_pids,
-                    details: result.defenses.unprotectedCLIDetails
-                )
+                killUnprotectedCLI(pids: result.defenses.unprotected_cli_pids)
             }
         }
 
@@ -151,16 +148,6 @@ extension ShieldViewModel {
         let gateAlreadyClosed = gateActive && (result.defenses.gateModeValue != "open" || gateStatus?.isClosedByGate == true) && !liveExit.heldGate
 
         if result.isConfirmedNetworkBreach {
-            let reason: String
-            if result.regionBanned {
-                let loc = result.bannedRegionCode ?? result.claude_edge.loc ?? result.tun.loc ?? "高危地区"
-                reason = "检测到封禁出口地区（\(loc)）"
-            } else if result.apiDrift, let api = result.api_edge {
-                reason = "Claude API 出口 \(api.ip) 与绑定地址 \(result.expected_ip) 不一致"
-            } else {
-                reason = "检测到出口 IP 变化（网页 \(result.claude_edge.ip) / 系统核验 \(result.tun.ip)）"
-            }
-
             if gateActive && !gateAlreadyClosed {
                 let baseReason = result.regionBanned ? "region_banned" : (result.apiDrift ? "api_drift" : "ip_drift")
                 let driftedIP = result.driftIP
@@ -173,7 +160,7 @@ extension ShieldViewModel {
             }
 
             // During the brief Wi-Fi/route settling window or Shield-owned space/node transition,
-            // the 0ms gate already blocks 100% of Claude traffic — avoid killing running sessions mid-handoff.
+            // the gate holds managed connections. Avoid killing running sessions mid-handoff.
             if (inGrace || spaceTransitionActive || MihomoNodeSwitcher.shared.isSwitching) && gateActive {
                 if inGrace { scheduleQuietGraceRecheck() }
                 return
@@ -182,9 +169,7 @@ extension ShieldViewModel {
             if autoKillOnBreach && result.anyClaudeRunning {
                 let key = "breach:\(result.regionBanned ? "region" : "drift"):\(result.driftIP ?? "")"
                 let notifyReason = shouldEmitBreachNotification(key: key)
-                    ? (gateActive
-                        ? "\(reason)，已瞬间断网并关闭所有 Claude 桌面版与终端进程。出口恢复后重新打开即可。"
-                        : "\(reason)，已自动急停所有 Claude 桌面版与终端进程！")
+                    ? "检测到出口异常，已处理相关进程。请在防护概览中核对线路。"
                     : nil
                 emergencyKillClaude(includeCLI: true, reason: notifyReason)
                 return
@@ -236,7 +221,7 @@ extension ShieldViewModel {
                 } else if autoKillOnBreach && result.anyClaudeRunning {
                     let key = "offline:nogate"
                     let notifyReason = shouldEmitBreachNotification(key: key)
-                        ? "代理或全局通道连续中断，已自动关闭所有 Claude 桌面版与终端进程，防止真实 IP 泄露"
+                        ? "线路连续中断，已处理相关进程。请在防护概览中核对线路。"
                         : nil
                     emergencyKillClaude(includeCLI: true, reason: notifyReason)
                 }
@@ -359,89 +344,36 @@ extension ShieldViewModel {
         return "切回绑定节点后会自动恢复放行"
     }
 
-    private nonisolated static func queryMihomoMode() -> String {
-        guard let r = CoreWorkerClient.shared.mihomoRequest(method: "GET", path: "/configs", body: nil),
-              r.ok,
-              let obj = try? JSONSerialization.jsonObject(with: Data(r.body.utf8)) as? [String: Any],
-              let mode = obj["mode"] as? String else {
-            return ""
-        }
-        return mode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    }
-
-    private nonisolated static func putMihomoSelector(group: String, node: String) -> Bool {
-        let allowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/?#"))
-        let encoded = group.addingPercentEncoding(withAllowedCharacters: allowed) ?? group
-        guard let body = (try? JSONSerialization.data(withJSONObject: ["name": node]))
-            .flatMap({ String(data: $0, encoding: .utf8) }) else {
-            return false
-        }
-        return CoreWorkerClient.shared.mihomoRequest(method: "PUT", path: "/proxies/\(encoded)", body: body)?.ok == true
-    }
-
-    /// One-click recovery when the active space has a bound mihomo node and network drift occurred.
-    /// Supports both Rule mode (switches bound selector group) and Global mode (switches `GLOBAL`
-    /// plus syncs the rule group), then verifies exit IP in a single RTT without re-benchmarking.
+    /// The core serializes selector changes and reads the actual selection back. A successful
+    /// selection still needs a new exit verification, and never directly opens the gate.
     func reconnectBoundNode() {
-        guard let active = profileStore?.activeProfile,
-              let group = active.mihomo_group, !group.isEmpty,
-              let node = active.mihomo_node, !node.isEmpty else {
-            refresh(force: true, mode: .light, resetPool: true, userInitiated: false, skipApiOverride: true)
-            return
-        }
-        guard !isReconnectingNode else { return }
+        guard let active = profileStore?.activeProfile, active.id == profileStore?.active_profile_id,
+              active.proxy_port > 0, !isReconnectingNode, !isSystemAsleep, isPathSatisfied,
+              !liveExit.adoptPending, !spaceTransitionActive, !isMutatingProfile,
+              !MihomoNodeSwitcher.shared.isSwitching, gateStatus?.mode != "paused" else { return }
         isReconnectingNode = true
-        Task.detached(priority: .userInitiated) {
-            let mode = Self.queryMihomoMode()
-            if mode == "direct" {
-                await MainActor.run {
-                    self.isReconnectingNode = false
-                    self.mihomoProxyState = MihomoProxyState(mode: "direct", globalNode: self.mihomoProxyState.globalNode)
-                    self.showToast("代理软件当前为「直连」模式，请先切回「规则」或「全局」模式")
-                }
+        Task { @MainActor in
+            defer { self.isReconnectingNode = false }
+            let result = await Task.detached(priority: .userInitiated) {
+                CoreWorkerClient.shared.reconnectBoundNode(active)
+            }.value
+            guard self.profileStore?.activeProfile == active, !self.isSystemAsleep else { return }
+            self.showToast(result?.message ?? "未收到切换结果，请核对当前节点")
+            guard result?.ok == true else {
+                self.refresh(force: true, mode: .light, resetPool: true, skipApiOverride: true)
                 return
             }
-
-            let ok: Bool
-            if mode == "global" {
-                let globalOk = Self.putMihomoSelector(group: "GLOBAL", node: node)
-                    || Self.putMihomoSelector(group: "GLOBAL", node: group)
-                _ = Self.putMihomoSelector(group: group, node: node)
-                ok = globalOk
-            } else {
-                ok = Self.putMihomoSelector(group: group, node: node)
-            }
-
-            if ok {
-                let cleanName = ShieldNodeRegion.displayNameStrippingLeadingFlag(node)
-                await MainActor.run {
-                    if mode == "global" {
-                        self.mihomoProxyState = MihomoProxyState(mode: "global", globalNode: node)
-                        self.showToast("已将全局出口切回「\(cleanName)」，正在核验…")
-                    } else {
-                        self.showToast("已切回绑定节点「\(cleanName)」，正在核验…")
+            self.pathDebounceTask?.cancel()
+            self.pathDebounceTask = nil
+            self.mihomoMonitor.adoptCurrentRoute {
+                Task { @MainActor in
+                    guard self.profileStore?.activeProfile == active, !self.isSystemAsleep,
+                          self.isPathSatisfied, !self.spaceTransitionActive else { return }
+                    self.beginExitVerification()
+                    if !self.liveExit.verifying {
+                        self.refresh(force: true, mode: .light, resetPool: true, skipApiOverride: true)
                     }
-                }
-            }
-            // Mihomo applies selector changes synchronously before HTTP 204: verify on fresh sockets now.
-            await MainActor.run {
-                self.isReconnectingNode = false
-                self.pathDebounceTask?.cancel()
-                self.pathDebounceTask = nil
-                if !ok {
-                    self.showToast("未能自动切换节点，请确认代理软件运行正常")
-                    return
-                }
-                // Adopt our own switch as the watcher baseline (no duplicate re-verify), then show
-                // "核验中" at once and reopen the moment the fresh exit checks out.
-                self.mihomoMonitor.adoptCurrentRoute {
-                    Task { @MainActor in
-                        self.beginExitVerification()
-                        if !self.liveExit.verifying {
-                            self.refresh(force: true, mode: .light, resetPool: true, userInitiated: false, skipApiOverride: true)
-                        }
-                        self.scheduleFastReconnectFollowUp()
-                    }
+                    self.scheduleFastReconnectFollowUp()
                 }
             }
         }

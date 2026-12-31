@@ -4,6 +4,7 @@
 
 use crate::config::ShieldConfig;
 use crate::dns_leak::classify_edns;
+use crate::exit_lease::VerifiedGateRoute;
 use crate::purity_intel::fuse_fraud_scores;
 use crate::purity_score::{is_dns_leaked, is_region_supported, timezones_match};
 use crate::risk_level::{level_for, unknown_level, RiskLevel};
@@ -97,7 +98,7 @@ fn item(key: &str, title: &str, status: &str, detail: impl Into<String>) -> Phon
 }
 
 fn valid_ip(s: &str) -> bool {
-    s.parse::<std::net::IpAddr>().is_ok()
+    s.parse::<std::net::IpAddr>().is_ok_and(crate::fs_atomic::is_public_global_ip)
 }
 
 fn clean_report_text(raw: Option<&str>, max_chars: usize) -> Option<String> {
@@ -111,22 +112,16 @@ fn clean_report_text(raw: Option<&str>, max_chars: usize) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
+/// Only a live, correctly bound gate and a short-lived verified lease can
+/// describe the Mac. Neither the configured IP nor a disk report is evidence.
+impl From<VerifiedGateRoute> for MacExit {
+    fn from(route: VerifiedGateRoute) -> Self {
+        Self { ip: Some(route.profile.expected_ip), country: route.country, target_tz: route.profile.target_tz }
+    }
+}
+
 pub fn mac_exit(cfg: &ShieldConfig) -> MacExit {
-    let profile = crate::profiles::active_profile(cfg);
-    let purity: Option<Value> = std::fs::read_to_string(cfg.config_dir.join("last_purity.json"))
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok());
-    let audited_ip = purity.as_ref().and_then(|v| v.get("exit_ip")).and_then(Value::as_str).filter(|ip| valid_ip(ip));
-    let expected = Some(profile.expected_ip.clone()).filter(|ip| valid_ip(ip));
-    let ip = expected.or_else(|| audited_ip.map(String::from));
-    let country = purity
-        .as_ref()
-        .filter(|_| ip.is_some() && ip.as_deref() == audited_ip)
-        .and_then(|v| v.get("country_code"))
-        .and_then(Value::as_str)
-        .filter(|c| c.len() == 2 && *c != "??")
-        .map(str::to_ascii_uppercase);
-    MacExit { ip, country, target_tz: profile.target_tz }
+    crate::exit_lease::verified_gate_route(cfg).map(MacExit::from).unwrap_or_default()
 }
 
 /// Extract the fields the phone check needs from the shared Phase-2 intel cache entry
@@ -166,14 +161,17 @@ pub(crate) fn intel_from_phase2(ip: &str, p: &crate::purity_intel::CachedPhase2I
 }
 
 /// Score the phone's exit through the Mac's protected proxy (reuses cache + 429 breaker).
-pub async fn score_ip(cfg: &ShieldConfig, ip: &str) -> IpIntel {
+pub(crate) async fn score_ip(cfg: &ShieldConfig, ip: &str, route: &VerifiedGateRoute) -> IpIntel {
     let Ok(parsed) = ip.parse::<std::net::IpAddr>() else {
         return IpIntel::default();
     };
     if !crate::fs_atomic::is_public_global_ip(parsed) {
         return IpIntel::default();
     }
-    let Ok(client) = crate::probe::build_proxy_client(cfg, 8) else {
+    if !route.is_current(cfg) { return IpIntel::default(); }
+    let mut gated = cfg.clone();
+    gated.proxy_port = route.port;
+    let Ok(client) = crate::probe::build_proxy_client(&gated, 8) else {
         return IpIntel::default();
     };
     let phase2 = crate::purity::fetch_phase2_intel(&client, ip).await;
@@ -181,8 +179,11 @@ pub async fn score_ip(cfg: &ShieldConfig, ip: &str) -> IpIntel {
 }
 
 pub fn evaluate(report: &PhoneReport, mac: &MacExit, intel: &IpIntel, now: i64) -> PhoneCheckResult {
-    let phone_ip = report.ip.clone().filter(|ip| valid_ip(ip));
-    let country = intel.country_code.clone().filter(|c| c.len() == 2 && c != "??");
+    let phone_ip = report.ip.as_deref().and_then(|v| v.parse::<std::net::IpAddr>().ok())
+        .filter(|v| crate::fs_atomic::is_public_global_ip(*v))
+        .map(|v| v.to_string());
+    let country = intel.country_code.as_ref().filter(|c| phone_ip.is_some() && c.len() == 2
+        && c.bytes().all(|b| b.is_ascii_alphabetic())).map(|c| c.to_ascii_uppercase());
     let mut items = Vec::with_capacity(9);
 
     items.push(match &phone_ip {
@@ -191,26 +192,26 @@ pub fn evaluate(report: &PhoneReport, mac: &MacExit, intel: &IpIntel, now: i64) 
     });
 
     items.push(match &country {
-        Some(c) if !is_region_supported(c) => item("region", "出口地区", STATUS_FAIL, format!("{} 不在 Claude 支持的地区，请换成支持地区的节点", c)),
-        Some(c) => item("region", "出口地区", STATUS_PASS, format!("{}，Claude 支持该地区", c)),
+        Some(c) if !is_region_supported(c) => item("region", "出口地区", STATUS_FAIL, format!("{} 不在服务支持范围内", c)),
+        Some(c) => item("region", "出口地区", STATUS_PASS, format!("{}，在服务支持范围内", c)),
         None => item("region", "出口地区", STATUS_UNKNOWN, "无法检测：暂时查不到这个 IP 的归属地区"),
     });
 
     items.push(match (&phone_ip, &mac.ip) {
-        (Some(p), Some(m)) if p == m => item("same_exit", "与 Mac 出口一致", STATUS_PASS, "手机和 Mac 使用同一个出口 IP，最稳妥"),
+        (Some(p), Some(m)) if p == m => item("same_exit", "与 Mac 出口对比", STATUS_PASS, "两台设备本次测到的出口 IP 相同"),
         (Some(_), Some(_)) => match (&country, &mac.country) {
-            (Some(pc), Some(mc)) if pc == mc => item("same_exit", "与 Mac 出口一致", STATUS_PASS, format!("出口 IP 不同，但都在 {}，可以接受", pc)),
-            (Some(pc), Some(mc)) => item("same_exit", "与 Mac 出口一致", STATUS_FAIL, format!("手机出口在 {}，Mac 出口在 {}：同一账号跨国登录是高风险信号", pc, mc)),
-            _ => item("same_exit", "与 Mac 出口一致", STATUS_WARN, "出口 IP 与 Mac 不同，且暂时无法确认是否同一地区"),
+            (Some(pc), Some(mc)) if pc == mc => item("same_exit", "与 Mac 出口对比", STATUS_WARN, format!("两台设备的出口 IP 不同，地区均为 {}", pc)),
+            (Some(pc), Some(mc)) => item("same_exit", "与 Mac 出口对比", STATUS_FAIL, format!("手机与 Mac 的出口地区不同（{} / {}），请检查两端的线路配置", pc, mc)),
+            _ => item("same_exit", "与 Mac 出口对比", STATUS_WARN, "出口 IP 与 Mac 不同，且暂时无法确认是否同一地区"),
         },
-        (None, _) => item("same_exit", "与 Mac 出口一致", STATUS_UNKNOWN, "无法检测：没有拿到手机出口 IP"),
-        (_, None) => item("same_exit", "与 Mac 出口一致", STATUS_UNKNOWN, "无法检测：Mac 当前身份还没有已核验的出口，请先在 Mac 上完成一次体检"),
+        (None, _) => item("same_exit", "与 Mac 出口对比", STATUS_UNKNOWN, "无法检测：没有拿到手机出口 IP"),
+        (_, None) => item("same_exit", "与 Mac 出口对比", STATUS_UNKNOWN, "Mac 出口未核验或线路已变动，请确认保护已放行，再生成新二维码"),
     });
 
     items.push(match intel.fraud_score {
         Some(s) if s <= 30 => item("purity", "IP 纯净度", STATUS_PASS, format!("综合风险 {}（越低越好）", s)),
-        Some(s) if s <= 60 => item("purity", "IP 纯净度", STATUS_WARN, format!("综合风险 {}，偏高，建议换更干净的节点", s)),
-        Some(s) => item("purity", "IP 纯净度", STATUS_FAIL, format!("综合风险 {}，很高，不建议用来登录 Claude", s)),
+        Some(s) if s <= 60 => item("purity", "IP 纯净度", STATUS_WARN, format!("综合风险 {}，偏高，请核对 IP 来源", s)),
+        Some(s) => item("purity", "IP 纯净度", STATUS_FAIL, format!("综合风险 {}，偏高，请检查出口与共享情况", s)),
         None => item("purity", "IP 纯净度", STATUS_UNKNOWN, "无法检测：风控数据源暂时没有返回结果"),
     });
 
@@ -218,7 +219,8 @@ pub fn evaluate(report: &PhoneReport, mac: &MacExit, intel: &IpIntel, now: i64) 
     let valid_webrtc: Vec<(&str, std::net::IpAddr)> = report
         .webrtc_ips
         .iter()
-        .filter_map(|ip| ip.trim().parse::<std::net::IpAddr>().ok().map(|parsed| (ip.trim(), parsed)))
+        .filter_map(|ip| ip.trim().parse::<std::net::IpAddr>().ok()
+            .filter(|parsed| crate::fs_atomic::is_public_global_ip(*parsed)).map(|parsed| (ip.trim(), parsed)))
         .collect();
     let leaked: Vec<&str> = match parsed_phone_ip {
         Some(pip) => valid_webrtc
@@ -230,39 +232,41 @@ pub fn evaluate(report: &PhoneReport, mac: &MacExit, intel: &IpIntel, now: i64) 
     };
     items.push(if !leaked.is_empty() {
         item("webrtc", "WebRTC 泄露", STATUS_FAIL, format!("浏览器通过 WebRTC 暴露了另一个地址 {}，请在代理软件里开启 UDP 代理或关闭 WebRTC", leaked.join("、")))
-    } else if !valid_webrtc.is_empty() && parsed_phone_ip.is_none() {
-        item("webrtc", "WebRTC 泄露", STATUS_UNKNOWN, "无法检测：缺少手机出口 IP，无法比对 WebRTC 地址")
-    } else if !valid_webrtc.is_empty() && parsed_phone_ip.is_some() {
-        item("webrtc", "WebRTC 泄露", STATUS_PASS, "WebRTC 暴露的地址与出口一致，没有泄露")
+    } else if report.webrtc_status == "unmeasured" {
+        item("webrtc", "WebRTC 泄露", STATUS_UNKNOWN, "原生端未测浏览器 WebRTC")
+    } else if report.webrtc_status != "complete" || valid_webrtc.len() != report.webrtc_ips.len()
+        || parsed_phone_ip.is_none() {
+        item("webrtc", "WebRTC 泄露", STATUS_UNKNOWN, "浏览器不支持、未完成检测或缺少可比对的出口地址")
+    } else if valid_webrtc.is_empty() {
+        item("webrtc", "WebRTC 泄露", STATUS_UNKNOWN, "本次 STUN 检测未返回可比对的公网地址，无法核验 WebRTC 出口")
     } else {
-        match report.webrtc_status.as_str() {
-            "complete" => item("webrtc", "WebRTC 泄露", STATUS_PASS, "STUN 请求没有暴露任何公网地址"),
-            "unsupported" => item("webrtc", "WebRTC 泄露", STATUS_PASS, "浏览器未启用 WebRTC，不会通过它泄露"),
-            "unmeasured" => item("webrtc", "WebRTC 泄露", STATUS_UNKNOWN, "原生端未测浏览器 WebRTC，不影响网络层判定"),
-            _ => item("webrtc", "WebRTC 泄露", STATUS_UNKNOWN, "无法检测：WebRTC 检测没有在限定时间内完成"),
-        }
+        item("webrtc", "WebRTC 泄露", STATUS_PASS, "本次 WebRTC 检测返回的地址与出口一致")
     });
 
-    items.push(match (report.ipv6_status.as_str(), &report.ipv6) {
-        ("ok", Some(v6)) if v6.contains(':') => item("ipv6", "IPv6 出口", STATUS_WARN, format!("手机还有 IPv6 出口 {}，建议在代理软件里关闭 IPv6", v6)),
-        ("ok", _) => item("ipv6", "IPv6 出口", STATUS_PASS, "没有发现 IPv6 出口"),
-        _ => item("ipv6", "IPv6 出口", STATUS_UNKNOWN, "无法检测：IPv6 查询没有返回结果"),
+    let ipv6 = report.ipv6.as_deref().and_then(|ip| ip.parse::<std::net::IpAddr>().ok());
+    items.push(match (report.ipv6_status.as_str(), ipv6) {
+        ("ok", Some(std::net::IpAddr::V6(v6))) if !v6.is_unspecified() && !v6.is_loopback() =>
+            item("ipv6", "IPv6 出口", STATUS_WARN, format!("观测到 IPv6 地址 {}，请确认它也受当前线路保护", v6)),
+        ("ok", Some(std::net::IpAddr::V4(v4))) if Some(v4.into()) == parsed_phone_ip =>
+            item("ipv6", "IPv6 出口", STATUS_PASS, "本次双栈探测只观测到与手机出口一致的 IPv4 地址"),
+        // Older native clients explicitly report unreachable as (ok, None).
+        ("ok", None) if report.ipv6.is_none() && report.webrtc_status == "unmeasured" =>
+            item("ipv6", "IPv6 出口", STATUS_PASS, "本次原生检测未能通过 IPv6 建立连接"),
+        _ => item("ipv6", "IPv6 出口", STATUS_UNKNOWN, "未获得可核对的 IPv6 或双栈结果"),
     });
 
-    let reference_tz = intel.timezone.clone().or_else(|| Some(mac.target_tz.clone()).filter(|t| !t.is_empty()));
-    items.push(match (&report.timezone, &reference_tz) {
-        (Some(tz), Some(r)) if timezones_match(Some(tz), r) => item("timezone", "手机时区", STATUS_PASS, format!("{}，与出口地区一致", tz)),
-        (Some(tz), Some(r)) => item("timezone", "手机时区", STATUS_WARN, format!("手机是 {}，出口地区是 {}：建议关闭“自动设置时区”并手动设为出口城市", tz, r)),
-        _ => item("timezone", "手机时区", STATUS_UNKNOWN, "无法检测：没有拿到手机或出口的时区"),
-    });
-
-    let primary_raw = report.languages.iter().map(|s| s.trim()).find(|s| !s.is_empty());
-    let primary = primary_raw.map(|l| l.to_ascii_lowercase());
-    items.push(match (primary.as_deref(), primary_raw) {
-        (Some(l), _) if l.starts_with("zh") => item("language", "系统语言", STATUS_WARN, "手机首选语言是中文，建议把英文设为首选语言"),
-        (Some(_), Some(orig)) => item("language", "系统语言", STATUS_PASS, format!("首选语言 {}", orig)),
-        _ => item("language", "系统语言", STATUS_UNKNOWN, "无法检测：浏览器没有提供语言信息"),
-    });
+    // Browser language is not a network leak. Only process optional time-zone
+    // evidence when the user has opted to send it.
+    if let Some(tz) = clean_report_text(report.timezone.as_deref(), 64) {
+        let reference = intel.timezone.as_deref().or_else(|| {
+            (phone_ip.is_some() && phone_ip == mac.ip && !mac.target_tz.is_empty()).then_some(mac.target_tz.as_str())
+        });
+        items.push(match reference {
+            Some(r) if timezones_match(Some(&tz), r) => item("timezone", "手机时区", STATUS_PASS, format!("{}，与出口地区一致", tz)),
+            Some(r) => item("timezone", "手机时区", STATUS_WARN, format!("设备时区 {}，出口时区 {}。时区差异仅供参考", tz, r)),
+            None => item("timezone", "手机时区", STATUS_UNKNOWN, "缺少可供比对的出口时区"),
+        });
+    }
 
     let dns_ip = clean_report_text(report.dns_ip.as_deref(), 64).filter(|ip| valid_ip(ip));
     let dns_geo = clean_report_text(report.dns_geo.as_deref(), 120);
@@ -272,24 +276,24 @@ pub fn evaluate(report: &PhoneReport, mac: &MacExit, intel: &IpIntel, now: i64) 
         Some((info, ecs_leaked)) if info.leaked => {
             let where_ = info.geo.as_deref().unwrap_or("受限地区");
             let msg = if ecs_leaked && !resolver_leaked {
-                format!("DNS 解析器转发了受限地区子网（{}），请切换为全局代理，或在代理软件里开启 Fake-IP / 远程 DNS", where_)
+                format!("DNS 解析器转发了受限地区子网（{}），请检查 DNS 解析路径", where_)
             } else {
-                format!("检测到受限地区 DNS 解析（{}），请切换为全局代理，或在代理软件里开启 Fake-IP / 远程 DNS", where_)
+                format!("检测到受限地区 DNS 解析（{}），请检查 DNS 解析路径", where_)
             };
             item("dns", "DNS 泄露", STATUS_FAIL, msg)
         }
-        Some((info, false)) if report.dns_status == "ok" => match info.geo {
+        Some((info, false)) if report.dns_status == "ok" && crate::purity_score::resolver_verified(&info) => match info.geo {
             Some(geo) => item("dns", "DNS 泄露", STATUS_PASS, format!("未发现泄露（{}）", geo)),
-            None => item("dns", "DNS 泄露", STATUS_UNKNOWN, "无法检测：未获取到 DNS 解析器归属地，可切换为全局代理，或在代理软件里开启 Fake-IP / 远程 DNS"),
+            None => item("dns", "DNS 泄露", STATUS_UNKNOWN, "无法检测：未获取到 DNS 解析器归属地，请检查 DNS 配置后重试"),
         },
         _ if report.dns_status == "timeout" => {
-            item("dns", "DNS 泄露", STATUS_UNKNOWN, "无法检测：DNS 检测超时未返回，可切换为全局代理，或在代理软件里开启 Fake-IP / 远程 DNS")
+            item("dns", "DNS 泄露", STATUS_UNKNOWN, "无法检测：DNS 检测超时未返回，请检查 DNS 配置后重试")
         }
-        _ => item("dns", "DNS 泄露", STATUS_UNKNOWN, "无法检测：暂时没有拿到 DNS 解析位置，可切换为全局代理，或在代理软件里开启 Fake-IP / 远程 DNS"),
+        _ => item("dns", "DNS 泄露", STATUS_UNKNOWN, "无法检测：暂时没有拿到 DNS 解析位置，请检查 DNS 配置后重试"),
     });
 
-    let same_ip = phone_ip.is_some() && phone_ip == mac.ip;
-    let score = apply_score(&mut items, intel.fraud_score, same_ip);
+    let same_region = country.is_some() && country == mac.country;
+    let score = apply_score(&mut items, intel.fraud_score, same_region);
     PhoneCheckResult {
         score,
         level: score.map(level_for).unwrap_or_else(unknown_level),
@@ -310,8 +314,8 @@ pub fn evaluate(report: &PhoneReport, mac: &MacExit, intel: &IpIntel, now: i64) 
 ///    confirmed DNS / ECS leak ≤ 35, fraud risk ≥ 75 ≤ 45.
 /// 3. Zero-fake coverage: if the region, the Mac match or the IP intel could not be measured,
 ///    the score is capped at 77 (never "低风险"); without the phone's exit IP there is no score.
-/// 4. Unverified DNS probe stays `STATUS_UNKNOWN` with a small transparent penalty (−3), never pass.
-pub fn apply_score(items: &mut [PhoneCheckItem], fraud: Option<u64>, same_ip: bool) -> Option<u8> {
+/// 4. Inconclusive leak probes cannot produce an overall green rating.
+pub fn apply_score(items: &mut [PhoneCheckItem], fraud: Option<u64>, same_region: bool) -> Option<u8> {
     const COVERAGE_CAP: i32 = 77;
     if items.iter().any(|i| i.key == "exit_ip" && i.status == STATUS_UNKNOWN) {
         return None;
@@ -322,7 +326,7 @@ pub fn apply_score(items: &mut [PhoneCheckItem], fraud: Option<u64>, same_ip: bo
             ("region", STATUS_FAIL) => (0, 20),
             ("region", STATUS_UNKNOWN) => (0, COVERAGE_CAP),
             ("same_exit", STATUS_FAIL) => (0, 35),
-            ("same_exit", STATUS_PASS) if !same_ip => (8, 100),
+            ("same_exit", STATUS_WARN) if same_region => (8, 100),
             ("same_exit", STATUS_WARN) => (12, COVERAGE_CAP),
             ("same_exit", STATUS_UNKNOWN) => (0, COVERAGE_CAP),
             ("purity", STATUS_UNKNOWN) => (0, COVERAGE_CAP),
@@ -331,15 +335,11 @@ pub fn apply_score(items: &mut [PhoneCheckItem], fraud: Option<u64>, same_ip: bo
                 ((f + 1) / 2, if f >= 75 { 45 } else { 100 })
             }
             ("webrtc", STATUS_FAIL) => (0, 35),
-            ("webrtc", STATUS_UNKNOWN) => (3, 100),
+            ("webrtc", STATUS_UNKNOWN) => (3, COVERAGE_CAP),
             ("dns", STATUS_FAIL) => (0, 35),
-            ("dns", STATUS_UNKNOWN) => (3, 100),
+            ("dns", STATUS_UNKNOWN) => (3, COVERAGE_CAP),
             ("ipv6", STATUS_WARN) => (10, 100),
-            ("ipv6", STATUS_UNKNOWN) => (2, 100),
-            ("timezone", STATUS_WARN) => (10, 100),
-            ("timezone", STATUS_UNKNOWN) => (3, 100),
-            ("language", STATUS_WARN) => (5, 100),
-            ("language", STATUS_UNKNOWN) => (1, 100),
+            ("ipv6", STATUS_UNKNOWN) => (2, COVERAGE_CAP),
             _ => (0, 100),
         };
         it.penalty = penalty;
@@ -354,15 +354,15 @@ mod tests {
     use super::*;
 
     fn mac() -> MacExit {
-        MacExit { ip: Some("203.0.113.7".into()), country: Some("US".into()), target_tz: "America/Los_Angeles".into() }
+        MacExit { ip: Some("1.1.1.1".into()), country: Some("US".into()), target_tz: "America/Los_Angeles".into() }
     }
 
     fn clean_report() -> PhoneReport {
         PhoneReport {
-            ip: Some("203.0.113.7".into()),
-            ipv6: Some("203.0.113.7".into()),
+            ip: Some("1.1.1.1".into()),
+            ipv6: Some("1.1.1.1".into()),
             ipv6_status: "ok".into(),
-            webrtc_ips: vec!["203.0.113.7".into()],
+            webrtc_ips: vec!["1.1.1.1".into()],
             webrtc_status: "complete".into(),
             dns_ip: Some("162.158.185.74".into()),
             dns_geo: Some("United States - Cloudflare, Inc.".into()),
@@ -379,6 +379,61 @@ mod tests {
 
     fn status_of<'a>(r: &'a PhoneCheckResult, key: &str) -> &'a str {
         r.items.iter().find(|i| i.key == key).map(|i| i.status.as_str()).unwrap_or("missing")
+    }
+
+    #[test]
+    fn stale_config_or_old_report_is_not_a_verified_mac_exit() {
+        let home = crate::TestTempPath(std::env::temp_dir().join(format!("cs-phone-mac-{}", std::process::id())));
+        let mut cfg = ShieldConfig::from_home(home.to_path_buf());
+        cfg.expected_ip = "1.1.1.1".into();
+        std::fs::create_dir_all(&cfg.config_dir).unwrap();
+        std::fs::write(cfg.config_dir.join("last_purity.json"), r#"{"exit_ip":"1.1.1.1","country_code":"US"}"#).unwrap();
+        assert_eq!(mac_exit(&cfg).ip, None);
+        assert_eq!(mac_exit(&cfg).country, None);
+    }
+
+    #[test]
+    fn absent_stun_result_or_unusable_resolver_is_not_a_pass() {
+        for ips in [vec![], vec!["127.0.0.1".into()], vec!["invalid".into()]] {
+            let rep = PhoneReport { webrtc_ips: ips, ..clean_report() };
+            let r = evaluate(&rep, &mac(), &intel(Some(0), "US"), 1);
+            assert_eq!(status_of(&r, "webrtc"), STATUS_UNKNOWN);
+            assert_ne!(r.level.tone, "good");
+        }
+        for ip in [None, Some("bad".into()), Some("192.168.1.1".into())] {
+            let rep = PhoneReport { dns_ip: ip, ..clean_report() };
+            let r = evaluate(&rep, &mac(), &intel(Some(0), "US"), 1);
+            assert_eq!(status_of(&r, "dns"), STATUS_UNKNOWN);
+            assert_ne!(r.level.tone, "good");
+        }
+    }
+
+    #[test]
+    fn local_and_documentation_ip_addresses_are_not_public_exits() {
+        for ip in ["fc00::1", "::ffff:127.0.0.1", "198.18.0.1", "100.65.1.1", "203.0.113.1"] {
+            let rep = PhoneReport { ip: Some(ip.into()), ..clean_report() };
+            let r = evaluate(&rep, &mac(), &intel(Some(0), "US"), 1);
+            assert_eq!(r.score, None);
+            assert_eq!(status_of(&r, "exit_ip"), STATUS_UNKNOWN);
+        }
+    }
+
+    #[test]
+    fn incomplete_browser_probes_cannot_report_green() {
+        for status in ["unsupported", "timeout", "error", "unexpected"] {
+            let mut rep = clean_report();
+            rep.webrtc_status = status.into();
+            let r = evaluate(&rep, &mac(), &intel(Some(0), "US"), 1);
+            assert_eq!(status_of(&r, "webrtc"), STATUS_UNKNOWN);
+            assert_ne!(r.level.tone, "good");
+        }
+        for address in [None, Some("not:ipv6"), Some("bad")] {
+            let mut rep = clean_report();
+            rep.ipv6 = address.map(String::from);
+            let r = evaluate(&rep, &mac(), &intel(Some(0), "US"), 1);
+            assert_eq!(status_of(&r, "ipv6"), STATUS_UNKNOWN);
+            assert_ne!(r.level.tone, "good");
+        }
     }
 
     #[test]
@@ -408,7 +463,7 @@ mod tests {
         ecs_clean_only.dns_ecs_geo = Some("United States - Example".into());
         let r_unverified = evaluate(&ecs_clean_only, &mac(), &intel(Some(0), "US"), 1);
         assert_eq!(status_of(&r_unverified, "dns"), STATUS_UNKNOWN);
-        assert_eq!(r_unverified.score, Some(97));
+        assert_eq!(r_unverified.score, Some(77));
 
         let mut timed_out = clean_report();
         timed_out.dns_ip = None;
@@ -416,14 +471,14 @@ mod tests {
         timed_out.dns_status = "timeout".into();
         let r_to = evaluate(&timed_out, &mac(), &intel(Some(0), "US"), 1);
         assert_eq!(status_of(&r_to, "dns"), STATUS_UNKNOWN);
-        assert_eq!(r_to.score, Some(97));
+        assert_eq!(r_to.score, Some(77));
     }
 
     #[test]
     fn nothing_measured_never_turns_green() {
         let r = evaluate(&PhoneReport::default(), &mac(), &IpIntel::default(), 1);
         assert_eq!((r.score, r.level.grade.as_str(), r.level.tone.as_str()), (None, "?", "unknown"));
-        for key in ["exit_ip", "region", "same_exit", "purity", "webrtc", "ipv6", "language", "dns"] {
+        for key in ["exit_ip", "region", "same_exit", "purity", "webrtc", "ipv6", "dns"] {
             assert_eq!(status_of(&r, key), STATUS_UNKNOWN, "{} must be unknown", key);
         }
     }
@@ -431,8 +486,8 @@ mod tests {
     #[test]
     fn cross_country_and_webrtc_leak_are_high_risk() {
         let mut rep = clean_report();
-        rep.ip = Some("198.51.100.9".into());
-        rep.webrtc_ips = vec!["198.51.100.9".into(), "192.0.2.44".into()];
+        rep.ip = Some("8.8.8.8".into());
+        rep.webrtc_ips = vec!["8.8.8.8".into(), "9.9.9.9".into()];
         let r = evaluate(&rep, &mac(), &intel(Some(10), "JP"), 1);
         assert_eq!(status_of(&r, "same_exit"), STATUS_FAIL);
         assert_eq!(status_of(&r, "webrtc"), STATUS_FAIL);
@@ -440,30 +495,32 @@ mod tests {
     }
 
     #[test]
-    fn same_country_different_ip_is_acceptable_and_soft_issues_warn() {
+    fn same_country_different_ip_warns_and_language_never_affects_network_risk() {
         let mut rep = clean_report();
-        rep.ip = Some("198.51.100.9".into());
-        rep.webrtc_ips.clear();
+        rep.ip = Some("8.8.8.8".into());
+        rep.webrtc_ips = vec!["8.8.8.8".into()];
         rep.languages = vec!["zh-Hans-CN".into()];
         rep.ipv6 = Some("2001:db8::1".into());
         let r = evaluate(&rep, &mac(), &intel(Some(45), "US"), 1);
-        assert_eq!(status_of(&r, "same_exit"), STATUS_PASS);
-        assert_eq!(status_of(&r, "language"), STATUS_WARN);
+        assert_eq!(status_of(&r, "same_exit"), STATUS_WARN);
+        rep.languages.clear();
+        assert_eq!(r, evaluate(&rep, &mac(), &intel(Some(45), "US"), 1));
         assert_eq!(status_of(&r, "ipv6"), STATUS_WARN);
         assert_eq!(status_of(&r, "purity"), STATUS_WARN);
-        // 100 - 8 (same country, other IP) - 23 (fraud 45) - 10 (IPv6) - 5 (zh) = 54 → C
-        assert_eq!((r.score, r.level.grade.as_str()), (Some(54), "C"));
+        // 100 - 8 (same country, other IP) - 23 (fraud 45) - 10 (IPv6) = 59 → C
+        assert_eq!((r.score, r.level.grade.as_str()), (Some(59), "C"));
     }
 
     #[test]
-    fn real_phone_with_local_timezone_and_chinese_ui_is_low_risk_a() {
+    fn optional_timezone_compares_without_reading_device_language() {
         let mut rep = clean_report();
         rep.timezone = Some("Asia/Shanghai".into());
         rep.languages = vec!["zh-Hans-CN".into(), "en-US".into()];
         let r = evaluate(&rep, &mac(), &intel(Some(0), "US"), 1);
-        assert_eq!((r.score, r.level.grade.as_str(), r.level.label.as_str()), (Some(85), "A", "低风险"));
+        assert_eq!((r.score, r.level.grade.as_str(), r.level.label.as_str()), (Some(100), "S", "极低风险"));
         let pen: i32 = r.items.iter().map(|i| i.penalty).sum();
-        assert_eq!(pen, 15);
+        assert_eq!(pen, 0);
+        assert_eq!(status_of(&r, "timezone"), STATUS_WARN);
     }
 
     #[test]

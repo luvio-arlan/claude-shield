@@ -8,7 +8,8 @@
 //!   is 404. It never forwards or proxies traffic. Hand-rolled std `TcpListener`, no new deps.
 
 use crate::config::ShieldConfig;
-use crate::phone_check_verdict::{evaluate, intel_from_phase2, mac_exit, score_ip, PhoneCheckResult, PhoneReport};
+use crate::exit_lease::{verified_gate_route, VerifiedGateRoute};
+use crate::phone_check_verdict::{evaluate, intel_from_phase2, score_ip, MacExit, PhoneCheckResult, PhoneReport};
 use serde::{Deserialize, Serialize};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
@@ -37,6 +38,7 @@ pub struct PhoneCheckSession {
 
 struct Shared {
     generation: u64,
+    route: Option<VerifiedGateRoute>,
     token: Option<String>,
     phase: &'static str,
     url: Option<String>,
@@ -46,11 +48,24 @@ struct Shared {
     result: Option<PhoneCheckResult>,
 }
 
+impl Shared {
+    fn accepting(&self) -> bool {
+        self.phase == "waiting" && self.deadline.is_some_and(|d| d > Instant::now())
+            && self.expires_at > now_ts()
+    }
+
+    fn accepts_token(&self, generation: u64, path: &str) -> bool {
+        self.generation == generation && self.accepting() &&
+            self.token.as_deref().zip(path.strip_prefix("/c/")).is_some_and(|(token, value)| constant_time_eq(token, value))
+    }
+}
+
 fn state() -> &'static Mutex<Shared> {
     static S: OnceLock<Mutex<Shared>> = OnceLock::new();
     S.get_or_init(|| {
         Mutex::new(Shared {
             generation: 0,
+            route: None,
             token: None,
             phase: "idle",
             url: None,
@@ -225,10 +240,11 @@ pub fn snapshot() -> PhoneCheckSession {
     let Ok(mut s) = state().lock() else {
         return PhoneCheckSession { phase: "error".into(), url: None, expires_at: 0, remaining_secs: 0, error: Some("内部状态异常".into()), result: None };
     };
-    let remaining = s.deadline.map(|d| d.saturating_duration_since(Instant::now()).as_secs()).unwrap_or(0);
-    if s.phase == "waiting" && remaining == 0 {
-        s.phase = "expired";
-        s.token = None;
+    let remaining = s.deadline.map(|d| d.saturating_duration_since(Instant::now()).as_secs_f64().ceil() as u64)
+        .unwrap_or(0).min(s.expires_at.saturating_sub(now_ts()).max(0) as u64);
+    if s.phase == "waiting" && !s.accepting() {
+        (s.phase, s.token, s.url, s.deadline) = ("expired", None, None, None);
+        s.route = None;
     }
     PhoneCheckSession {
         phase: s.phase.to_string(),
@@ -244,6 +260,8 @@ fn fail_start(msg: &str) -> PhoneCheckSession {
     if let Ok(mut s) = state().lock() {
         s.generation = s.generation.wrapping_add(1);
         (s.phase, s.token, s.url, s.deadline, s.result) = ("error", None, None, None, None);
+        s.route = None;
+        s.expires_at = 0;
         s.error = Some(msg.to_string());
     }
     snapshot()
@@ -268,10 +286,14 @@ fn start_on(cfg: &ShieldConfig, ip: Ipv4Addr) -> PhoneCheckSession {
     let (Ok(addr), Ok(())) = (listener.local_addr(), listener.set_nonblocking(true)) else {
         return fail_start("无法在局域网地址上开启临时体检页");
     };
+    // A QR code belongs to the route on which it was issued. A later reconnect,
+    // daemon restart or space change must never authorize a lookup for this code.
+    let route = verified_gate_route(cfg);
     let deadline = Instant::now() + Duration::from_secs(PHONE_CHECK_TTL_SECS);
     let generation = {
         let Ok(mut s) = state().lock() else { return fail_start("内部状态异常") };
         s.generation = s.generation.wrapping_add(1);
+        s.route = route;
         s.token = Some(token.clone());
         s.phase = "waiting";
         s.url = Some(format!("http://{}:{}/c/{}", ip, addr.port(), token));
@@ -293,14 +315,13 @@ pub fn stop() {
     if let Ok(mut s) = state().lock() {
         s.generation = s.generation.wrapping_add(1);
         (s.token, s.url, s.deadline) = (None, None, None);
-        if matches!(s.phase, "waiting" | "checking") {
-            s.phase = "idle";
-        }
+        s.route = None;
+        (s.phase, s.expires_at, s.error, s.result) = ("idle", 0, None, None);
     }
 }
 
-fn is_current(generation: u64) -> bool {
-    state().lock().map(|s| s.generation == generation).unwrap_or(false)
+fn checking(generation: u64) -> bool {
+    state().lock().is_ok_and(|s| s.generation == generation && s.phase == "checking")
 }
 
 fn spawn_phone_conn(
@@ -344,9 +365,10 @@ fn wait_for_listener_event(listener: &TcpListener) {
 fn serve(listener: TcpListener, generation: u64, deadline: Instant, cfg: &ShieldConfig) {
     let active = Arc::new(AtomicUsize::new(0));
     let mut consecutive_errs = 0u32;
-    while is_current(generation) && Instant::now() < deadline {
+    while Instant::now() < deadline && state().lock().is_ok_and(|s| s.generation == generation && s.accepting()) {
         match listener.accept() {
-            Ok((stream, _)) => {
+            Ok((stream, peer)) => {
+                if !matches!(peer.ip(), std::net::IpAddr::V4(ip) if ip.is_private() || ip.is_loopback()) { continue; }
                 consecutive_errs = 0;
                 if active.load(Ordering::Acquire) >= MAX_CONCURRENT_CONNS {
                     drop(stream);
@@ -364,6 +386,7 @@ fn serve(listener: TcpListener, generation: u64, deadline: Instant, cfg: &Shield
             }
         }
     }
+    drop(listener);
     let _ = snapshot(); // flips `waiting` → `expired` once the window has passed
 }
 
@@ -415,28 +438,38 @@ fn read_request_head(stream: &mut TcpStream, deadline: Instant) -> Option<Reques
     let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
     let mut first = head.lines().next()?.split_whitespace();
     let method = first.next()?.to_string();
-    let path = first.next()?.split('?').next()?.to_string();
+    let path = first.next()?.to_string();
+    if !matches!(first.next(), Some("HTTP/1.1" | "HTTP/1.0")) || first.next().is_some() { return None; }
+    let authority = stream.local_addr().ok()?.to_string();
+    let mut host = false;
+    let mut json = false;
     let mut content_length: Option<usize> = None;
     let mut chunked = false;
     for (k, v) in head.lines().skip(1).filter_map(|l| l.split_once(':')) {
-        if k.trim().eq_ignore_ascii_case("content-length") {
+        if k.trim().eq_ignore_ascii_case("host") {
+            if host || v.trim() != authority { return None; }
+            host = true;
+        } else if k.trim().eq_ignore_ascii_case("origin") {
+            if v.trim() != format!("http://{authority}") { return None; }
+        } else if k.trim().eq_ignore_ascii_case("content-type") {
+            if json || !v.split(';').next()?.trim().eq_ignore_ascii_case("application/json") { return None; }
+            json = true;
+        } else if k.trim().eq_ignore_ascii_case("content-length") {
             let trimmed = v.trim();
             if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
                 return None;
             }
             let n = trimmed.parse::<usize>().ok()?;
-            if content_length.is_some_and(|prev| prev != n) {
+            if content_length.is_some() {
                 return None;
             }
             content_length = Some(n);
-        } else if k.trim().eq_ignore_ascii_case("transfer-encoding")
-            && v.to_ascii_lowercase().contains("chunked")
-        {
+        } else if k.trim().eq_ignore_ascii_case("transfer-encoding") {
             chunked = true;
         }
     }
     let content_length = content_length.unwrap_or(0);
-    if content_length > MAX_BODY_BYTES {
+    if !host || (method == "POST" && !json) || content_length > MAX_BODY_BYTES {
         return None;
     }
     Some(RequestHead {
@@ -470,7 +503,8 @@ fn respond(stream: &mut TcpStream, status: &str, content_type: &str, body: &[u8]
     let head = format!(
         "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\
          X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r\n\
-         Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self' https://api.ipify.org https://api6.ipify.org https://api64.ipify.org https://*.edns.ip-api.com; base-uri 'none'; form-action 'none'\r\n\r\n",
+         Cross-Origin-Resource-Policy: same-origin\r\nPermissions-Policy: camera=(), microphone=(), geolocation=()\r\n\
+         Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self' https://api.ipify.org https://api6.ipify.org https://api64.ipify.org https://*.edns.ip-api.com; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n\r\n",
         body.len()
     );
     let _ = stream.write_all(head.as_bytes());
@@ -483,12 +517,23 @@ fn not_found(stream: &mut TcpStream) {
 }
 
 fn token_matches(path: &str, generation: u64) -> bool {
-    state()
-        .lock()
-        .ok()
-        .and_then(|s| (s.generation == generation && s.phase == "waiting").then(|| s.token.clone()).flatten())
-        .map(|t| path.strip_prefix("/c/").map(|p| constant_time_eq(p, &t)).unwrap_or(false))
-        .unwrap_or(false)
+    state().lock().is_ok_and(|s| s.accepts_token(generation, path))
+}
+
+/// The Mac shows the full comparison locally. Do not return its address,
+/// country or configured time zone to anyone holding the temporary URL.
+fn phone_response(result: &PhoneCheckResult) -> Vec<u8> {
+    let mut public = result.clone();
+    public.mac_ip = None;
+    public.mac_country = None;
+    for item in &mut public.items {
+        match item.key.as_str() {
+            "same_exit" if item.status == "fail" => item.detail = "两端出口地区不同，请检查线路配置".into(),
+            "timezone" if item.status == "warn" => item.detail = "设备与出口时区不同，差异仅供参考".into(),
+            _ => {}
+        }
+    }
+    serde_json::to_vec(&public).unwrap_or_default()
 }
 
 /// Returns `true` once a result was accepted (server shuts down: the token is single-use).
@@ -522,34 +567,24 @@ fn handle(mut stream: TcpStream, generation: u64, cfg: &ShieldConfig) -> bool {
                 return false;
             };
             // Single atomic transition: validate generation + waiting + token AND consume token.
-            let claimed = state()
-                .lock()
-                .ok()
-                .map(|mut s| {
-                    let ok = s.generation == generation
-                        && s.phase == "waiting"
-                        && s.token
-                            .as_deref()
-                            .and_then(|t| req.path.strip_prefix("/c/").map(|p| constant_time_eq(p, t)))
-                            .unwrap_or(false);
-                    if ok {
-                        (s.phase, s.token) = ("checking", None);
-                    }
-                    ok
-                })
-                .unwrap_or(false);
-            if !claimed {
+            let claimed = state().lock().ok().and_then(|mut s| {
+                if !s.accepts_token(generation, &req.path) { return None; }
+                (s.phase, s.token, s.url, s.deadline) = ("checking", None, None, None);
+                Some(s.route.take())
+            });
+            let Some(route) = claimed else {
                 not_found(&mut stream);
                 return false;
-            }
-            let result = check(cfg, &report);
-            let body = serde_json::to_vec(&result).unwrap_or_default();
-            if let Ok(mut s) = state().lock() {
-                if s.generation == generation {
-                    (s.phase, s.result, s.url, s.deadline) = ("done", Some(result), None, None);
-                    s.generation = s.generation.wrapping_add(1);
-                }
-            }
+            };
+            let result = check(cfg, &report, generation, route);
+            let body = phone_response(&result);
+            let active = state().lock().is_ok_and(|mut s| {
+                if s.generation != generation || s.phase != "checking" { return false; }
+                (s.phase, s.result) = ("done", Some(result));
+                s.generation = s.generation.wrapping_add(1);
+                true
+            });
+            if !active { not_found(&mut stream); return false; }
             respond(&mut stream, "200 OK", "application/json; charset=utf-8", &body);
             true
         }
@@ -560,24 +595,39 @@ fn handle(mut stream: TcpStream, generation: u64, cfg: &ShieldConfig) -> bool {
     }
 }
 
-fn check(cfg: &ShieldConfig, report: &PhoneReport) -> PhoneCheckResult {
-    let mac = mac_exit(cfg);
+fn check(cfg: &ShieldConfig, report: &PhoneReport, generation: u64, route: Option<VerifiedGateRoute>) -> PhoneCheckResult {
+    let Some(route) = route.filter(|r| r.is_current(cfg)) else {
+        return evaluate(report, &MacExit::default(), &Default::default(), now_ts());
+    };
     let intel = report
         .ip
         .as_deref()
         .and_then(|ip| {
             let parsed = ip.parse::<std::net::IpAddr>().ok()?;
-            if !crate::fs_atomic::is_public_global_ip(parsed) {
+            if !checking(generation) || !crate::fs_atomic::is_public_global_ip(parsed) {
                 return None;
             }
             if let Some(cached) = crate::purity_intel::get_cached_phase2_intel(ip) {
                 return Some(intel_from_phase2(ip, &cached));
             }
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
-            rt.block_on(async { tokio::time::timeout(SCORE_TIMEOUT, score_ip(cfg, ip)).await.ok() })
+            rt.block_on(async {
+                let closed = async {
+                    while checking(generation) { tokio::time::sleep(Duration::from_millis(100)).await; }
+                };
+                tokio::select! {
+                    biased;
+                    _ = closed => None,
+                    result = tokio::time::timeout(SCORE_TIMEOUT, score_ip(cfg, ip, &route)) => result.ok(),
+                }
+            })
         })
         .unwrap_or_default();
-    evaluate(report, &mac, &intel, now_ts())
+    if route.is_current(cfg) {
+        evaluate(report, &MacExit::from(route), &intel, now_ts())
+    } else {
+        evaluate(report, &MacExit::default(), &Default::default(), now_ts())
+    }
 }
 
 #[cfg(test)]
@@ -609,6 +659,7 @@ mod tests {
 
     fn http(addr: &str, raw: &str) -> String {
         let mut s = TcpStream::connect(addr).expect("connect");
+        let raw = raw.replacen("\r\n", &format!("\r\nHost: {addr}\r\nContent-Type: application/json\r\n"), 1);
         s.write_all(raw.as_bytes()).expect("write");
         let mut out = String::new();
         let _ = s.read_to_string(&mut out);
@@ -632,6 +683,10 @@ mod tests {
         assert!(http(addr, &format!("DELETE {} HTTP/1.1\r\n\r\n", path)).starts_with("HTTP/1.1 404"));
         let page = http(addr, &format!("GET {} HTTP/1.1\r\n\r\n", path));
         assert!(page.starts_with("HTTP/1.1 200") && page.contains("Content-Security-Policy"));
+        for extra in ["Origin: https://example.invalid", "Host: example.invalid"] {
+            assert!(!http(addr, &format!("GET {path} HTTP/1.1\r\n{extra}\r\n\r\n")).contains("200 OK"));
+        }
+        assert!(!http(addr, &format!("GET {path}?other HTTP/1.1\r\n\r\n")).contains("200 OK"));
         assert!(http(addr, &format!("POST {} HTTP/1.1\r\nContent-Length: 3\r\n\r\nxyz", path)).starts_with("HTTP/1.1 400"));
 
         let body = r#"{"webrtc_status":"unsupported","languages":["en-US"]}"#;
@@ -647,7 +702,37 @@ mod tests {
             !o.contains("200 OK")
         }).unwrap_or(true));
         stop();
+        assert_eq!(snapshot().phase, "idle");
+        assert!(snapshot().result.is_none());
         let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn phone_response_does_not_include_mac_identity() {
+        use crate::phone_check_verdict::{MacExit, IpIntel};
+        let mac = MacExit { ip: Some("203.0.113.18".into()), country: Some("DE".into()), target_tz: "Europe/Berlin".into() };
+        let report = PhoneReport { ip: Some("1.1.1.1".into()), ..Default::default() };
+        let intel = IpIntel { country_code: Some("US".into()), ..Default::default() };
+        let full = evaluate(&report, &mac, &intel, now_ts());
+        let reply = String::from_utf8(phone_response(&full)).unwrap();
+        assert!(!reply.contains("203.0.113.18") && !reply.contains("DE") && !reply.contains("Europe/Berlin"));
+        assert_eq!(full.mac_ip, mac.ip);
+    }
+
+    #[test]
+    fn request_checks_absolute_expiration_without_waiting_for_poll() {
+        let _guard = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let generation = {
+            let mut s = state().lock().unwrap();
+            s.phase = "waiting";
+            s.token = Some("temporary".into());
+            s.deadline = Some(Instant::now() - Duration::from_secs(1));
+            s.expires_at = now_ts() - 1;
+            s.generation
+        };
+        let accepted = token_matches("/c/temporary", generation);
+        stop();
+        assert!(!accepted);
     }
 
     #[test]

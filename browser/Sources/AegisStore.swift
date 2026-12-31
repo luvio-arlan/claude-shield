@@ -152,12 +152,7 @@ final class AegisStore: ObservableObject {
     private init() {}
 
     private func fileURL(for pid: String) -> URL {
-        let safe = pid.filter { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }
-        let folder = safe.isEmpty ? "primary" : safe
-        return AegisSession.directory
-            .appendingPathComponent("profiles", isDirectory: true)
-            .appendingPathComponent(folder, isDirectory: true)
-            .appendingPathComponent("store.json")
+        AegisProfileFiles.file("store.json", profileID: pid)
     }
 
     func load(profileID pid: String) {
@@ -198,7 +193,7 @@ final class AegisStore: ObservableObject {
         let originalCount = snap.history.count
         snap.history.removeAll { entry in
             guard let url = URL(string: entry.url) else { return true }
-            return !Self.canRecord(url)
+            return !AegisTab.canAutoSave(url)
         }
         defer { if originalCount != snap.history.count { scheduleSave() } }
         if !searchChangedBeforeLoad { searchEngine = snap.searchEngine }
@@ -235,23 +230,14 @@ final class AegisStore: ObservableObject {
         scheduleSave()
     }
 
-    private static func canRecord(_ url: URL) -> Bool {
-        guard url.query == nil, url.fragment == nil, url.user == nil, url.password == nil,
-              let host = url.host?.lowercased(), !["localhost", "127.0.0.1", "::1", "[::1]"].contains(host)
-        else { return false }
-        let path = url.path.lowercased()
-        return !["oauth", "authorize", "callback", "login", "token", "signin"].contains(where: path.contains)
-    }
-
     func recordVisit(url: URL, title: String) {
-        guard Self.canRecord(url) else { return }
+        guard AegisTab.canAutoSave(url) else { return }
         let abs = url.absoluteString
-        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return }
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let label = cleanTitle.isEmpty ? (url.host ?? abs) : cleanTitle
         if let idx = history.firstIndex(where: { $0.url == abs }) {
             history[idx].title = label
-            history[idx].visitCount += 1
+            history[idx].visitCount = min(max(history[idx].visitCount, 0), Int.max - 1) + 1
             history[idx].lastVisited = Date()
             let item = history.remove(at: idx)
             history.insert(item, at: 0)
@@ -361,7 +347,7 @@ final class AegisStore: ObservableObject {
     }
 
     /// Instant local-only autocomplete: open tabs → bookmarks → favorites → history → direct/search.
-    func suggestions(for raw: String, openTabs: [AegisTab]) -> [AegisSuggestion] {
+    func suggestions(for raw: String, openTabs: [AegisTab], includeSaved: Bool = true) -> [AegisSuggestion] {
         let q = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return [] }
         let lower = q.lowercased()
@@ -407,6 +393,8 @@ final class AegisStore: ObservableObject {
                 if out.count >= 3 { break }
             }
         }
+
+        guard includeSaved else { return out }
 
         // 3. Bookmarks match
         for bm in bookmarks where bm.title.lowercased().contains(lower) || bm.url.lowercased().contains(lower) {
@@ -491,11 +479,10 @@ final class AegisStore: ObservableObject {
 
     private nonisolated static func read(from url: URL) -> ReadResult {
         do {
-            let data = try Data(contentsOf: url)
+            let data = try AegisProfileFiles.read(url)
             return .loaded(try JSONDecoder().decode(Snapshot.self, from: data))
         } catch CocoaError.fileReadNoSuchFile {
-            var info = stat()
-            return lstat(url.path, &info) != 0 && errno == ENOENT ? .missing : .failed
+            return .missing
         } catch {
             return .failed
         }
@@ -503,9 +490,6 @@ final class AegisStore: ObservableObject {
 
     private nonisolated static func write(_ snapshot: Snapshot, to url: URL) {
         guard let data = try? JSONEncoder().encode(snapshot) else { return }
-        let fm = FileManager.default
-        try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        try? data.write(to: url, options: .atomic)
-        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        try? AegisProfileFiles.write(data, to: url)
     }
 }

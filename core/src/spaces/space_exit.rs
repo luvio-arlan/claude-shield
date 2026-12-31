@@ -362,14 +362,12 @@ fn probe_exit(cfg: &ShieldConfig, port: u16, mihomo_port: Option<u16>, must_rout
                 }
             }
             let mut geo = Default::default();
-            if probes.0.reachable && !probes.0.ip.is_empty() && probes.2.reachable && !probes.2.ip.is_empty() {
-                let pc = crate::probe::build_proxy_client(&route, geo_timeout).ok();
-                let direct = port != 0 && !crate::gate_net_watch::snapshot_utun_ipv4().is_empty();
-                let dc = direct.then(|| crate::probe::build_direct_v4_client(geo_timeout).ok()).flatten();
-                let clients: Vec<_> = pc.iter().chain(dc.iter()).collect();
-                let loc = probes.2.loc.as_deref().or(probes.0.loc.as_deref());
-                let colo = probes.2.colo.as_deref().or(probes.0.colo.as_deref());
-                geo = crate::detect::lookup_ip_geo(&clients, &probes.0.ip, loc, colo).await;
+            if crate::detect::agreed_exit(&probes.0, &probes.1) && probes.2.verified_for(&probes.0.ip) {
+                if let Ok(client) = crate::probe::build_proxy_client(&route, geo_timeout) {
+                    let loc = probes.2.loc.as_deref().or(probes.0.loc.as_deref());
+                    let colo = probes.2.colo.as_deref().or(probes.0.colo.as_deref());
+                    geo = crate::detect::lookup_ip_geo(&client, &probes.0.ip, loc, colo).await;
+                }
             }
             ExitProbe { port: route.proxy_port, probes, geo, port_open, open_alt_ports }
         };

@@ -99,18 +99,19 @@ pub fn is_region_supported(country_code: &str) -> bool {
         && !EXTRA_UNSUPPORTED_REGIONS.contains(&upper.as_str())
 }
 
-/// Both Proxy AND TUN DNS channels must return resolver geography before claiming zero DNS leaks.
+pub(crate) fn resolver_verified(probe: &DnsProbeInfo) -> bool {
+    let valid_ip = probe.ip.as_deref().and_then(|ip| ip.parse().ok()).is_some_and(crate::fs_atomic::is_public_global_ip);
+    valid_ip && probe.geo.as_deref().is_some_and(|geo| {
+        let label = geo.split(" - ").next().unwrap_or_default().trim();
+        label.chars().filter(|c| c.is_alphabetic()).count() >= 2
+            && !matches!(label.to_ascii_lowercase().as_str(), "unknown" | "null" | "n/a" | "undefined" | "未知")
+    })
+}
+
+/// Both paths must return a usable resolver address and geography.
 pub(crate) fn is_dns_verified(dns_proxy: &DnsProbeInfo, dns_tun: &DnsProbeInfo) -> bool {
-    let proxy_ok = dns_proxy
-        .geo
-        .as_deref()
-        .map(|s| !s.trim().is_empty())
-        .unwrap_or(false);
-    let tun_ok = dns_tun
-        .geo
-        .as_deref()
-        .map(|s| !s.trim().is_empty())
-        .unwrap_or(false);
+    let proxy_ok = resolver_verified(dns_proxy);
+    let tun_ok = resolver_verified(dns_tun);
     proxy_ok && tun_ok
 }
 
@@ -228,7 +229,7 @@ pub(crate) fn apply_intel_coverage(score: &mut i32, factors: &mut Vec<RiskFactor
         return;
     }
     let (pen, cap, title, detail) = if sources == 0 {
-        (12, 77, "风险情报源暂不可达", "四家第三方风控数据库均未返回结果，已限制评级上限以防误判".to_string())
+        (12, 77, "风险情报覆盖不足", "没有可用的第三方风险评分，本次评级最高为 B".to_string())
     } else {
         (5, 85, "风险情报源覆盖偏低", if sources_note.is_empty() { "仅 1 家风控源返回结果，暂无法评为 S 级".to_string() } else { format!("仅 1 家风控源返回结果（{}），暂无法评为 S 级", sources_note) })
     };
@@ -428,17 +429,17 @@ pub(crate) fn evaluate_purity_score(s: &PuritySignals<'_>) -> (u8, String, Strin
             penalty: -35,
         });
     } else if !dns_verified {
-        score -= 5;
+        score = (score - 5).min(77);
         factors.push(RiskFactor {
             severity: "warn".to_string(),
             title: "DNS 泄露检测未完成".to_string(),
-            detail: "DNS 检测服务暂时没有回应，还不能确认域名解析在哪里完成，请稍后重新体检".to_string(),
+            detail: "未能核验两条线路的解析地址和位置，本次评级最高为 B。请稍后重新体检。".to_string(),
             penalty: -5,
         });
     } else {
         factors.push(RiskFactor {
             severity: "good".to_string(),
-            title: "没有 DNS 泄露".to_string(),
+            title: "本次未发现 DNS 泄露".to_string(),
             detail: format!(
                 "域名解析位置: {}",
                 s.dns_tun

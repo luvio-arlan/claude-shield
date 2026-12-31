@@ -193,13 +193,13 @@ pub fn compute_contamination_score(tier1_items: u32, tier2_items: u32, env_warni
 
 pub fn scan_headline(grade: &str, tier1: u32, tier2: u32, env_warnings: u32) -> String {
     match grade {
-        "clean" => "本机空间澄明如初，未检出旧账号关联痕迹".to_string(),
+        "clean" => "未发现受检范围内的本地会话或缓存".to_string(),
         "light" if tier1 == 0 && tier2 == 0 && env_warnings > 0 => {
-            format!("受控空间已洁净，检测到 {} 处终端环境变量需手动移除", env_warnings)
+            format!("未发现本地会话，有 {} 处终端环境变量需手动核对", env_warnings)
         }
-        "light" => "检出少量辅助缓存痕迹，建议顺手清理后启用新账号".to_string(),
-        "elevated" => "检出旧会话与多处缓存痕迹，建议先完成空间净尘再启用新账号".to_string(),
-        _ => format!("检出 {} 项强身份关联痕迹，启用新号前强烈建议先净化本机空间", tier1.max(1)),
+        "light" => "发现少量辅助缓存，无需为此重置环境".to_string(),
+        "elevated" => "发现本地会话和缓存，请确认是否需要保留".to_string(),
+        _ => format!("检出 {} 项本地登录或会话记录，清理会导致退出登录", tier1),
     }
 }
 

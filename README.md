@@ -1,112 +1,85 @@
 <p align="center"><img src="./assets/icon.png" width="88" height="88" alt="" /></p>
 <h1 align="center">Claude Shield</h1>
-<p align="center"><strong>在 Mac 菜单栏查看 Claude 走哪条线路，出口异常时自动断开连接。</strong></p>
+<p align="center"><strong>在 Mac 上核对 Claude 的网络出口，线路异常时暂停受保护的连接。</strong></p>
 <p align="center">
-  <a href="https://github.com/luvio-arlan/claude-shield/releases/latest">下载 Apple Silicon 版</a> ·
+  <a href="https://github.com/luvio-arlan/claude-shield/releases/latest">下载 Mac 版</a> ·
   <a href="#首次使用">首次使用</a> ·
   <a href="#状态与排障">状态与排障</a> ·
+  <a href="#数据与隐私">数据与隐私</a> ·
   <a href="./CHANGELOG.md">更新日志</a>
 </p>
 
-切换 Wi-Fi、唤醒 Mac 或更换代理节点后，Claude 网页和 API 可能走不同的出口。Claude Shield 在本机分别核验这两条路径。你为每个身份空间指定预期 IP，实际出口不符或无法确认时，本地闸门会拦住新连接。检测到线路切换时，闸门会关闭旧连接，核验通过后再放行。
+切换 Wi-Fi、唤醒 Mac 或更换节点后，网页和 API 可能走不同线路。Claude Shield 对照当前空间绑定的 IP，分别检查网页、系统通道和 API。检测到线路变化后，本地闸门会中断受管连接，通过核验后再放行。
 
 <p align="center">
-  <img src="./docs/images/menu.jpg" width="42%" alt="清爽版中，Claude Code 正在运行并受保护，Claude 和 Aegis 已就绪" />
+  <img src="./docs/images/menu.jpg" width="42%" alt="菜单栏显示 Claude Code 防护中，桌面版与 Aegis 防护就绪" />
   &nbsp;&nbsp;
-  <img src="./docs/images/alert.jpg" width="42%" alt="发现未保护进程时，Claude Code 单独标红，另两项等待核验" />
+  <img src="./docs/images/alert.jpg" width="42%" alt="Claude Code 被标为未保护，提示先处理异常进程" />
 </p>
 
-**先看应用，再看线路。** 菜单栏清爽版分别显示 Claude Desktop、Claude Code 和 Aegis 的状态。「防护就绪」表示可以从受保护的入口启动，「防护中」表示应用正在受保护地运行。发现「未保护」时，先保存工作并退出标红的进程，再从对应入口启动。
-
-打开「控制台 → 防护概览」，可以并排对照网页和 API 的出口 IP，再看 API 首次连接耗时、日常延迟和抖动。下方的「防护项目」逐项列出九项防护的状态：已就绪的可以直接进入对应页面，未就绪的写明影响和处理入口，能自动完成的（隐藏原版应用、开启系统级防泄露、重新体检）可点「一键补强」按顺序处理。需要区分不同工作环境时，在「身份空间」保存各自的出口和时区。随附的 Aegis 浏览器按空间隔离浏览数据。
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="./docs/images/overview-dark.jpg">
-  <img src="./docs/images/overview.jpg" alt="防护概览中，代理网页与 Claude API 均使用示例地址 192.0.2.2，下方显示延迟曲线和各项防护状态">
-</picture>
-
-<sub>截图使用演示数据。清爽版地名来自出口检测，控制台背景按空间时区显示。判断出口请以核验结果为准。</sub>
+**先看应用，再看线路。** 菜单栏把桌面版、Claude Code 和 Aegis 分开显示。「防护就绪」表示可从受保护的入口启动，「防护中」表示正在受保护地运行。看到「未保护」时，先保存工作，退出标红的进程，再从对应入口启动。
 
 ## 首次使用
 
-需要 **Apple Silicon Mac、macOS 13 或更高版本**。Aegis 需要 macOS 14 或更高版本。使用桌面版前请先安装 Claude Desktop。项目不提供代理、VPN 或节点。
+支持 **Apple Silicon Mac，macOS 13 及以上**。随附的 Aegis 浏览器需要 macOS 14 及以上。使用桌面版需另装 Claude Desktop。项目不提供代理、VPN 或节点。
 
-1. 从[最新正式版](https://github.com/luvio-arlan/claude-shield/releases/latest)下载 DMG 或 ZIP，按[校验说明](./docs/RELEASE.md#核验与回滚)核对文件。打开磁盘映像或解压，将 `Claude Shield.app` 拖入「应用程序」。
-2. 打开应用，点击「开始配置」。使用本地代理时填写 **HTTP 或混合端口**，管理端口不能转发流量。使用「系统 VPN」时先连接 VPN，确保只有一条活动的 IPv4 隧道。
-3. 核对检测到的 IP 和时区，确认与预期一致后点击「一键开启防护」。等菜单栏显示「防护正常」，再点「启动 Claude」或打开 Aegis。
+1. 在[正式版页面](https://github.com/luvio-arlan/claude-shield/releases/latest)下载 DMG 或 ZIP 和同版校验清单。按[下载核验](#下载核验)确认后，将 `Claude Shield.app` 拖入「应用程序」。
+2. 打开应用，点击「开始配置」。日常使用可以保留本地数据。重置环境会结束会话并删除登录数据，操作前请先保存工作、备份配置。
+3. 使用本地代理时填 HTTP 或混合端口，请勿填写管理端口。使用系统 VPN 时，先连接一条 IPv4 隧道。点「检测出口」，核对地址和时区。
+4. 分别选择登录启动、每日巡检等选项，再点「保存并核验」。**系统级防泄露影响整台 Mac**，授权前请评估其他应用能否接受 IPv6、UDP 和 DNS 限制。
+5. 在「防护概览」确认出口已放行，再启动 Claude 或 Aegis。登录接管需要单独授权更改默认浏览器，普通网页会转交原浏览器。
 
-以后换端口或更换固定出口，可在「身份空间」编辑对应配置，点「检测出口」并确认结果后保存。核验会访问外部检测端点。
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/images/overview-dark.jpg">
+  <img src="./docs/images/overview.jpg" alt="防护概览并列显示代理网页、系统网页与 API 的示例地址 192.0.2.2，以及延迟曲线和防护项目">
+</picture>
+
+<sub>截图使用演示数据。地名和背景只作提示，判断线路请看各通道的核验结果。</sub>
 
 ## 状态与排障
 
-| 看到的状态 | 下一步 |
+| 看到的情况 | 建议操作 |
 | --- | --- |
-| 正在核验 | 等待本次探测完成。即使切回原线路也要重新核验。 |
-| 已秒断 | 旧连接已关闭。到「防护记录」查看断流原因，确认 IP 和端口后，在「防护概览」点「立即核验」。 |
-| 冷却中 | 120 秒内累计 3 次计入保护的异常断流，自动恢复暂停 30 秒。线路稳定后可手动核验。 |
-| 已暂停 | 手动暂停后需要主动恢复。若正在切换空间，请等切换完成。 |
-| 防护服务未连接 | 界面无法确认实时状态。先在控制台检查守护进程。 |
+| 正在核验、待核验 | 等待本次结果。超时表示证据不足，先核对端口、隧道和线路。 |
+| 出口不符、已拦截 | 到「防护记录」核对时间和原因。恢复预期线路后，点「重新核验出口」。若有意更换出口，请在「身份空间」检测并保存新绑定。 |
+| 冷却中 | 线路连续波动，自动恢复暂时停止。等待倒计时结束，再检查出口。 |
+| 已暂停 | 手动暂停可点「核验并恢复」。若正在切换空间、检测节点或重置环境，请等待操作结束。 |
+| API 未核验 | 先检查网页和系统通道。即使通用 IP 相同，`claude.ai` 与 `api.anthropic.com` 也可能采用不同分流规则。 |
+| 防火墙待重新激活 | 升级后若助手版本或校验状态不一致，在「系统设置 → 系统级防泄露」重新激活，核对管理员授权提示。 |
 
-### 通用 IP 一致，为什么仍然不能连接？
+「防护项目」列出九项检查。先看未就绪项目的原因，再选择处理方式。「一键补强」只处理可自动修复的项目，系统授权仍由你决定。排查连通性无需清理会话或重置空间。
 
-代理可能按域名分流。先检查 `claude.ai` 和 `api.anthropic.com` 的 HTTPS 回显。若 API 显示已跳过，请先排查网页和系统通道。超时表示尚未确认出口，单凭超时无法判断 IP 是否改变。
+## 数据与隐私
 
-本地代理模式下如果检测到活动的 IPv4 隧道，还会核验系统通道。需要同时检查两条通道时，双方均通过才放行。系统 VPN 模式要求能确认唯一的 IPv4 `utun` 接口，否则拒绝连接。
-
-### 切换线路后多久恢复？
-
-闸门通过网络事件和定期探测发现变化，确认新出口符合预期后自动恢复。「已秒断」表示断流已经执行，事件检测和界面更新仍需时间。若反复断流，请对照同一时间的防护记录和代理日志，注意观测地址也可能来自系统通道。
-
-### 桌面版启动后立即退出怎么办？
-
-保存工作并完全退出原空间的 Claude Desktop。确认 `/Applications/Claude.app` 或隔离仓中的应用完整，再从菜单栏启动。排查端口或出口问题时无需删除空间数据。
-
-## 本机诊断与隐私
-
-「防护记录」按时间展示断流和恢复事件。本机的 `shield-events.jsonl` 保存空间、事件类别、原因和计数，`gate-audit.jsonl` 记录诊断明细。两份日志分别轮转。
-
-需要反馈问题时，可在「系统设置 → 向导与卸载」或菜单栏「… → 复制诊断信息」复制一段诊断摘要。摘要只含版本、各通道是否核验通过、纯净度分项和待处理的防护项目，不包含 IP、域名、端口或空间名称。
-
-反馈问题时请附系统与客户端版本、时间和时区、持续时长、界面状态及核验结果。分享截图或日志前请隐去 IP、主机与端口、空间名称、进程信息、订阅链接和访问凭据。
-
-<details>
-<summary>已安装命令行工具？查看诊断命令</summary>
-
-```bash
-claude-shield profile              # 查看身份空间
-claude-shield detect               # 检查上游端口与出口
-claude-shield purity               # 检查出口质量、DNS 和 IPv6 防火墙规则
-claude-shield pf-guard status      # 查看系统级防护
-claude-shield usage-guard          # 查看本机进程与调用频次
-```
-
-</details>
-
-## 能力边界
-
-Claude Shield 只做一件事，保护本机网络与运行环境。
-
-- macOS 核心对 VPN 通道及系统服务核验使用隧道内的 Cloudflare DNS over HTTPS。解析服务可见查询的域名。隧道或解析不可用时不会回退到系统 DNS。使用自定义 DNS、Fake-IP 或分流的网络可能无法通过核验。
-- IP 体检会经配置的代理或 VPN 向第三方地理位置和信誉服务查询出口地址。系统 IPv4 对照探测仍会访问 Cloudflare 的 IP 地址，服务可见该路径的公网地址。IPv6 仅核对本地路由和规则，不发送公网 IPv6 测试请求。
-- 更新后如提示防火墙助手版本不一致，请在「系统级防泄露」中重新激活并确认 macOS 管理员提示。临时签名版仅引导到发布页下载，请按[下载核验](#下载核验)检查来源。
-- 默认闸门地址为 `127.0.0.1:17897`，只控制经它转发的连接。核验结果无法覆盖所有按进程分流的流量、自定义 API 地址或系统 DNS 请求。
-- 系统级防护使用 macOS 的 pf，需单独授权。若提示「出口正常，防火墙待验证」，请先评估 DNS、IPv6 和 UDP 限制对其他应用的影响，再决定是否在设置中开启「系统级防泄露」。
-- 付款卡、手机号、账号资料、服务可用性及平台处理结果均超出工具范围。使用者须遵守所在地法律、服务条款和使用政策。
+- **出口检测**会向服务端点和 Cloudflare 请求 HTTPS 回显。系统对照请求会暴露该路径的公网地址。系统 VPN 需能识别唯一的 IPv4 隧道。隧道内的 Cloudflare DoH 可以看到查询域名。
+- **时区与体检**会访问第三方服务。设置或检测空间时，网页与系统出口核验一致后，程序经所选线路向 IPinfo、ipwho.is、IPAPI.is、IPQuery 查询公网 IP。完整体检还会使用 ProxyCheck、IPPure 和 IP-API 的 EDNS 探测。缺失结果标为待核验。Mac 的 IPv6 检查依据本机路由和防火墙规则。
+- **手机体检**只在可信局域网内使用。二维码最多有效五分钟，只接受一次提交。点「开始体检」后手机会访问 ipify、IP-API 和 Google、Cloudflare 的 STUN 服务，可能暴露代理外的地址。结果通过局域网 **HTTP 明文** 回传，时区可选。Mac 可能经已核验的线路查询手机 IP 信誉。
+- **更新检查**默认开启。线路就绪时，应用约每六小时通过本地闸门向 GitHub 检查一次，可在「系统设置」关闭。手动打开发布页时由浏览器决定线路。
+- **本地记录**包括空间配置、体检报告和防护事件。`~/.config/claude-guard/` 下的配置和日志可能含出口 IP、空间名称或进程信息。Aegis 按空间隔离浏览数据，自动保存时过滤登录链接和带参数的页面。手动添加的书签、下载和剪贴板内容仍可能包含隐私信息。
+- **反馈问题**可用菜单栏「… → 复制诊断信息」。摘要隐去 IP、域名、端口和空间名。请另外注明发生时间、系统版本与复现步骤，分享截图或原始日志前先打码。
 
 ## 下载核验
 
-从 v13.0.1 起，发布任务为两个安装包和校验清单生成 GitHub 构建来源证明。安装前可在下载目录使用 GitHub CLI 核验，按实际下载的版本设置 TAG。
+v13.1.0 使用临时签名，未使用 Apple Developer ID 签名或公证。请在空目录放入安装包和 `SHA256SUMS.txt`，用 GitHub CLI 验证构建来源，再按完整文件名校验摘要。下载 ZIP 时将 `dmg` 改为 `zip`。
 
 ```bash
-TAG=v13.0.1
-for FILE in "Claude-Shield-$TAG-macOS-arm64.dmg" "Claude-Shield-$TAG-macOS-arm64.zip" SHA256SUMS.txt; do
-  gh attestation verify "$FILE" --repo luvio-arlan/claude-shield \
+TAG=v13.1.0
+FILE="Claude-Shield-$TAG-macOS-arm64.dmg"
+for item in "$FILE" SHA256SUMS.txt; do
+  gh attestation verify "$item" --repo luvio-arlan/claude-shield \
     --source-ref "refs/tags/$TAG" \
     --signer-workflow luvio-arlan/claude-shield/.github/workflows/release.yml || exit 1
 done
+shasum -a 256 "$FILE" | grep -Fxf - SHA256SUMS.txt
 ```
 
-来源证明绑定 GitHub 仓库、工作流与产物，不代替 Apple 签名或公证。临时签名版会打开发布页供手动下载。只有能识别当前签名团队时，应用才允许安装相同团队签名的更新。安装后如防火墙助手不同步，需在应用中重新激活并授权。
+最后一行应输出安装包对应的摘要和文件名。任何一步失败或没有匹配行，请停止安装。GitHub 来源证明与 Apple 公证用途不同。临时签名版请手动核验并安装，系统可能提示无法验证开发者。
+
+## 能力边界
+
+Claude Shield 只做一件事，保护本机网络与运行环境。默认闸门位于 `127.0.0.1:17897`，仅控制经它转发的连接。按进程分流、自定义 API、其他应用的直连和系统 DNS 可能超出覆盖范围。网络变化的检测与拦截需要时间。
+
+付款卡、手机号、账号资料、服务可用性及平台处理结果均超出工具范围。请遵守所在地法律、服务条款和使用政策。
 
 ## 项目资料
 

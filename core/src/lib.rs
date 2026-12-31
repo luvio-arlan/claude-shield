@@ -125,6 +125,8 @@ pub mod setup;
 pub mod setup_scripts;
 #[path = "sys/shield_events.rs"]
 pub mod shield_events;
+#[path = "sys/local_time.rs"]
+pub mod local_time;
 #[path = "spaces/space_exit.rs"]
 pub mod space_exit;
 #[path = "spaces/space_purify.rs"]
@@ -142,7 +144,6 @@ pub mod usage_guard;
 #[path = "sys/worker.rs"]
 pub mod worker;
 
-use chrono::Local;
 use config::{tz_short_and_full, ShieldConfig};
 use guard::LocalDefenseAudit;
 use probe::{ApiLatencyMetrics, ChannelProbe, NetworkProbeResult};
@@ -187,7 +188,7 @@ pub fn build_telemetry_payload(
     defenses: LocalDefenseAudit,
 ) -> TelemetryJson {
     let (region_short, region_full) = tz_short_and_full(&cfg.target_tz);
-    let checked_at = Local::now().format("%H:%M:%S").to_string();
+    let checked_at = crate::local_time::local_clock();
 
     TelemetryJson {
         expected_ip: cfg.expected_ip.clone(),

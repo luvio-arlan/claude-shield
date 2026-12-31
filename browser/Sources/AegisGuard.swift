@@ -151,8 +151,8 @@ final class AegisGuard: ObservableObject {
         startGateWatchdog()
     }
 
-    private func validateProfile(_ store: AegisProfileStoreModel?) -> AegisProfileSummaryModel? {
-        guard let rt = runtime, let store,
+    private func validateProfile(_ store: AegisProfileStoreModel?, candidate: AegisRuntimeModel? = nil) -> AegisProfileSummaryModel? {
+        guard let rt = candidate ?? runtime, let store,
               let active = store.profiles.first(where: { $0.id == store.active_profile_id }) else {
             needsRuntime = true
             pause("暂时无法确认当前空间，正在重新检测")
@@ -260,31 +260,35 @@ final class AegisGuard: ObservableObject {
             return
         }
         guard let rt else {
-            drainVerifyCompletions(nil)
+            needsRuntime = true
             pause("无法连接 Claude Shield 安全内核")
             return
         }
         // Refuse silent profile/store/timezone swap on an already-configured engine.
         if AegisEngine.shared.isConfigured,
            let existing = runtime,
-           existing.identity.profile_id != rt.identity.profile_id {
+           existing.identity.profile_id != rt.identity.profile_id
+            || existing.identity.store_uuid != rt.identity.store_uuid
+            || existing.identity.timezone != rt.identity.timezone {
             lockForProfileChange("控制台已切换身份空间，请重启 Aegis 以进入独立环境")
             return
         }
-        runtime = rt
-        if proxyMode != rt.proxy_mode { proxyMode = rt.proxy_mode }
         guard rt.configured else {
+            needsRuntime = true
             drainVerifyCompletions(nil)
             phase = .notConfigured(rt.message)
             return
         }
-        guard validateProfile(store) != nil else { return }
+        guard validateProfile(store, candidate: rt) != nil else { return }
         guard UUID(uuidString: rt.identity.store_uuid) != nil else {
             lockForProfileChange("当前空间的浏览数据标识无效，请检查空间配置")
             return
         }
-        AegisStore.shared.load(profileID: rt.identity.profile_id)
-        AegisDownloads.shared.load(profileID: rt.identity.profile_id)
+        guard rt.ok else {
+            needsRuntime = true
+            pause(rt.message)
+            return
+        }
         let engine = AegisEngine.shared
         let engineOK = engine.configure(
             timezone: rt.identity.timezone,
@@ -301,11 +305,13 @@ final class AegisGuard: ObservableObject {
             }
             return
         }
-        guard rt.ok else {
-            drainVerifyCompletions(nil)
-            pause(rt.message)
-            return
-        }
+        // Publishing triggers session restore, purge and inbox observers.
+        // Do so only after the store and the engine both accept this identity.
+        needsRuntime = false
+        AegisStore.shared.load(profileID: rt.identity.profile_id)
+        AegisDownloads.shared.load(profileID: rt.identity.profile_id)
+        if proxyMode != rt.proxy_mode { proxyMode = rt.proxy_mode }
+        runtime = rt
 
         // Fast-path: radar holds a live boot-bound verified exit lease (<= 12s) and 0ms gate is open.
         // Hydrate exit metadata synchronously, await cached C++ content rules (~2-5ms) before `.ready`,
@@ -510,6 +516,10 @@ final class AegisGuard: ObservableObject {
             needsRuntime = true
             return "断线保护服务正在重启"
         }
+        guard gate.compatible else {
+            needsRuntime = true
+            return "保护服务版本未同步，请重新打开 Claude Shield"
+        }
         if gate.isAutoCut, !mayReopenCut {
             return "出口刚发生变化，正在重新核验"
         }
@@ -518,12 +528,13 @@ final class AegisGuard: ObservableObject {
                 AegisCore.controlGate("open_auto")
             }.value
             guard phaseEpoch == startEpoch else { return "保护状态已变更，正在重新核验" }
-            guard let reopened, reopened.gate_port == expectedPort, reopened.upstream_port == upstream else {
+            guard let reopened, reopened.compatible, reopened.gate_port == expectedPort, reopened.upstream_port == upstream else {
                 needsRuntime = true
                 return "无法确认恢复后的保护端口，正在重新检测"
             }
             gate = reopened
         }
+        if gate.upstream_failing == true { return "上游连接异常，等待恢复" }
         if gate.running, gate.isOpen {
             gateCooldownSecs = 0
             return nil
@@ -595,7 +606,7 @@ final class AegisGuard: ObservableObject {
     }
 
     func pageLoadFailed() {
-        guard !isProfileChanged, let expectedPort = runtime?.proxy_port else { return }
+        guard !isProfileChanged, runtime?.gate_enabled == true, let expectedPort = runtime?.proxy_port else { return }
         let startEpoch = phaseEpoch
         Task.detached(priority: .utility) { [weak self] in
             let gate = AegisCore.gateState()
@@ -625,6 +636,8 @@ final class AegisGuard: ObservableObject {
     }
 
     nonisolated static func describeCut(_ gate: AegisGateStateModel) -> String {
+        if !gate.compatible { return "保护服务版本未同步，请重新打开 Claude Shield" }
+        if gate.upstream_failing == true { return "上游连接异常，等待恢复" }
         if gate.mode != "paused", let secs = gate.cooldown_remaining_secs, secs > 0 {
             return "线路连续波动，防抖冷却中（剩余 \(secs) 秒）"
         }
@@ -713,7 +726,7 @@ final class AegisGuard: ObservableObject {
                 }.value
                 guard !Task.isCancelled, self.phaseEpoch == startEpoch, self.phase == .ready else { continue }
                 guard let active = self.validateProfile(profStore), rt.gate_enabled else { continue }
-                guard let gate, gate.gate_port == rt.proxy_port, gate.upstream_port == active.proxy_port else {
+                guard let gate, gate.compatible, gate.gate_port == rt.proxy_port, gate.upstream_port == active.proxy_port else {
                     self.needsRuntime = true
                     self.pause("无法确认当前保护通道，正在重新检测")
                     continue

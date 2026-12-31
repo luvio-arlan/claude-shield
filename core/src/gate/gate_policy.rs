@@ -2,7 +2,6 @@
 //! for Claude Shield's 0ms local Fail-Closed Proxy Gate.
 
 use crate::gate_ipc::GateAuditEntry;
-use chrono::{Local, TimeZone};
 use std::collections::VecDeque;
 #[cfg(test)]
 use std::fs;
@@ -47,11 +46,7 @@ pub(crate) fn push_audit(log: &std::sync::Mutex<VecDeque<RawAuditEntry>>, cap: u
 
 fn raw_to_audit_entry(e: &RawAuditEntry) -> GateAuditEntry {
     GateAuditEntry {
-        timestamp: Local
-            .timestamp_opt(e.unix_secs, 0)
-            .single()
-            .map(|dt| dt.format("%H:%M:%S").to_string())
-            .unwrap_or_default(),
+        timestamp: crate::local_time::clock_at(e.unix_secs).unwrap_or_default(),
         host: e.host.clone(),
         port: e.port,
         proto: e.proto.to_string(),
@@ -120,7 +115,7 @@ impl GateMode {
     }
 
     /// Parse the persisted `gate_mode.state` line (optionally prefixed with `boot=<uuid>|`).
-    /// A cross-reboot file fails CLOSED as `FrozenSleep("boot_unverified")` so traffic never leaks
+    /// A manual pause survives reboots. Other cross-reboot states fail CLOSED as `FrozenSleep("boot_unverified")` so traffic never leaks
     /// on boot before the radar verifies the exit. An empty/corrupted file fails CLOSED as
     /// `TrippedDrift("state_corrupt")`.
     pub(crate) fn from_persisted_for_boot(s: &str, current_boot: &str) -> (Self, Option<String>) {
@@ -132,6 +127,7 @@ impl GateMode {
             let Some((saved_boot, after)) = rest.split_once('|') else {
                 return (GateMode::TrippedDrift, Some("state_corrupt".to_string()));
             };
+            if after.trim() == "paused:manual_pause" { return Self::from_persisted(after); }
             if current_boot.is_empty() || saved_boot != current_boot {
                 return (GateMode::FrozenSleep, Some("boot_unverified".to_string()));
             }

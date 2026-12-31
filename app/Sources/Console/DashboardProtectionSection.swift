@@ -5,7 +5,8 @@ import SwiftUI
 extension ShieldViewModel {
     var protectionChecklist: [ProtectionCheckItem] {
         ProtectionReadiness.build(ProtectionReadiness.Input(
-            snapshot: snapshot,
+            snapshot: snapshot.withLiveGate(gateStatus),
+            hasCurrentRoute: hasCurrentRoute,
             pf: pfStatus,
             aegis: aegisStatus,
             systemURLRouterActive: isSystemURLRouterActive,
@@ -62,10 +63,11 @@ extension ShieldViewModel {
             appVersion: AppReleaseConfig.currentVersion,
             coreVersion: gateStatus?.core_version,
             osVersion: "macOS \(v.majorVersion).\(v.minorVersion).\(v.patchVersion)",
-            snapshot: snapshot,
+            snapshot: snapshot.withLiveGate(gateStatus),
+            hasCurrentRoute: hasCurrentRoute,
             gate: gateStatus,
             pf: pfStatus,
-            purity: purity,
+            purity: freshPurity,
             checklist: protectionChecklist
         ))
     }
@@ -73,8 +75,11 @@ extension ShieldViewModel {
     func copyDiagnostics() {
         let pb = NSPasteboard.general
         pb.clearContents()
-        pb.setString(diagnosticsReport, forType: .string)
-        showToast("已复制诊断信息（已隐去 IP、端口与空间名称）")
+        if pb.setString(diagnosticsReport, forType: .string) {
+            showToast("已复制诊断信息（已隐去 IP、端口与空间名称）")
+        } else {
+            showToast("无法写入剪贴板，请重试")
+        }
     }
 }
 
@@ -83,6 +88,8 @@ extension ShieldDashboardView {
         switch item.action {
         case .runCheckup:
             vm.runFullCheckup()
+        case .openPurity:
+            withAnimation(ShieldMotion.snappySpring) { nav.selectedSection = .purity }
         case .openBrowser:
             withAnimation(ShieldMotion.snappySpring) { nav.selectedSection = .browser }
         case .openSettings:
@@ -153,6 +160,7 @@ struct ProtectionChecklistCard: View {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: columns), spacing: 12) {
                 ForEach(items) { item in
                     ProtectionCheckTile(item: item, palette: palette) { onAction(item) }
+                        .disabled(item.changesState && isBusy)
                 }
             }
         }
@@ -204,11 +212,13 @@ private struct ProtectionCheckTile: View {
                             .foregroundColor(palette.labelColor)
                             .lineLimit(1)
                         Spacer(minLength: 0)
-                        if let actionTitle = item.actionTitle, !item.ok {
+                        if let actionTitle = item.actionTitle, !item.ok || item.changesState {
                             Text(actionTitle)
                                 .font(ShieldType.caption2Semibold)
                                 .foregroundColor(tint)
                                 .lineLimit(1)
+                        } else if hover.value && item.action != .none {
+                            Image(systemName: "chevron.right").font(ShieldType.caption2Medium).foregroundColor(tint)
                         }
                     }
                     Text(item.value)
@@ -234,6 +244,6 @@ private struct ProtectionCheckTile: View {
         .onHover { h in withAnimation(ShieldMotion.hoverEase) { hover.value = h } }
         .help("\(item.title)：\(item.detail)")
         .accessibilityLabel("\(item.title)，\(item.value)")
-        .accessibilityHint(item.ok ? "已就绪" : (item.actionTitle ?? "查看详情"))
+        .accessibilityHint(item.actionHint)
     }
 }

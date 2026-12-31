@@ -78,7 +78,7 @@ async fn main() {
         }
         "gate-daemon" => {
             if let Err(err) = run_gate_daemon(&cfg).await {
-                eprintln!("[{}] ❌ {}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"), err);
+                eprintln!("[{}] ❌ {}", claude_shield_core::local_time::local_timestamp(), err);
                 std::process::exit(1);
             }
         }
@@ -363,9 +363,7 @@ fn cmd_aegis(cfg: &ShieldConfig, action: &str, args: &[String], json_mode: bool)
             print_aegis_outcome(&open_in_aegis(cfg, url.as_deref()), json_mode);
         }
         "open-oauth" => {
-            let url = arg_value(args, "--url")
-                .or_else(|| args.get(3).filter(|a| !a.starts_with("--")).cloned())
-                .unwrap_or_else(|| "https://claude.ai/login".to_string());
+            let url = cli_args::oauth_url(args);
             print_aegis_outcome(&handle_oauth_url(cfg, &url), json_mode);
         }
         "set-oauth" => {
@@ -379,7 +377,8 @@ fn cmd_aegis(cfg: &ShieldConfig, action: &str, args: &[String], json_mode: bool)
                     } else if on {
                         "✅ Claude 登录将自动在 Aegis 中打开".to_string()
                     } else {
-                        "✅ Claude 登录链接将仅复制到剪贴板".to_string()
+                        #[cfg(windows)] { "✅ Claude 登录链接将仅复制到剪贴板".to_string() }
+                        #[cfg(unix)] { "已关闭 Aegis 登录接管，受管入口将拦截授权链接且不复制".to_string() }
                     }
                 ),
                 Err(err) => {

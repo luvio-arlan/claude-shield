@@ -131,7 +131,7 @@ fn is_exec_and_not_shield(path: &Path) -> bool {
 }
 
 pub(crate) async fn lookup_ip_geo(
-    geo_clients: &[&reqwest::Client],
+    client: &reqwest::Client,
     exit_ip: &str,
     trace_loc: Option<&str>,
     claude_colo: Option<&str>,
@@ -139,9 +139,12 @@ pub(crate) async fn lookup_ip_geo(
     let Ok(parsed_ip) = exit_ip.trim().parse::<std::net::IpAddr>() else {
         return (None, None, String::new(), String::new());
     };
+    if !crate::fs_atomic::is_public_global_ip(parsed_ip) {
+        return Default::default();
+    }
     let clean_ip = parsed_ip.to_string();
     // Concurrent 4-source HTTPS-only GeoIP voting (ipinfo.io, ipwho.is, ipapi.is, ipquery.io).
-    let out = crate::geo_vote::fetch_and_vote_https_geo(geo_clients, &clean_ip, trace_loc, claude_colo).await;
+    let out = crate::geo_vote::fetch_and_vote_https_geo(client, &clean_ip, trace_loc, claude_colo).await;
     let cc = (out.country_code.len() == 2 && out.country_code != "??").then_some(out.country_code);
     let city = if out.city == "Unknown" { String::new() } else { out.city };
     let isp = if out.isp == "Unknown ISP" { String::new() } else { out.isp };
@@ -174,6 +177,25 @@ fn proxy_candidates(preferred: Option<u16>, runtime: Option<u16>, configured: u1
         }
     }
     candidates
+}
+
+/// System canaries are comparison evidence only. Never treat their address as a
+/// failed proxy's exit or submit it to third-party providers as a fallback.
+fn detected_exit(proxy: &crate::probe::ChannelProbe) -> &str {
+    if proxy.reachable && proxy.ip.parse().is_ok_and(crate::fs_atomic::is_public_global_ip) {
+        &proxy.ip
+    } else {
+        ""
+    }
+}
+
+pub(crate) fn agreed_exit(proxy: &crate::probe::ChannelProbe, system: &crate::probe::ChannelProbe) -> bool {
+    let ip = detected_exit(proxy);
+    !ip.is_empty() && proxy.verified_for(ip) && system.verified_for(ip)
+}
+
+fn allow_setup_geo(expected: &str, ip: &str, agreed: bool, api: Option<&crate::probe::ChannelProbe>) -> bool {
+    agreed && !ip.is_empty() && (matches!(expected, "" | "未配置") || (ip == expected && api.is_some_and(|a| a.verified_for(ip))))
 }
 
 pub async fn detect_environment(cfg: &ShieldConfig, preferred_port: Option<u16>) -> DetectResult {
@@ -219,44 +241,20 @@ pub async fn detect_environment(cfg: &ShieldConfig, preferred_port: Option<u16>)
     let api_edge = if crate::probe_pool::is_safe_to_probe_anthropic_api(&probe_cfg, &proxy_probe, &tun_probe) {
         Some(crate::service_route::probe_api_exit(chosen_port, &probe_cfg.expected_ip).await)
     } else { None };
-    let exit_ip = if proxy_probe.reachable {
-        proxy_probe.ip.clone()
-    } else if !system_vpn && tun_probe.reachable {
-        tun_probe.ip.clone()
-    } else {
-        String::new()
-    };
-
-    let tun_ip = if tun_probe.reachable {
-        tun_probe.ip.clone()
-    } else {
-        String::new()
-    };
-
-    let mut detected_tz = cfg.target_tz.clone();
-    let mut country_code = proxy_probe
-        .loc
-        .clone()
-        .or_else(|| tun_probe.loc.clone())
-        .unwrap_or_default();
+    let exit_ip = detected_exit(&proxy_probe).to_owned();
+    let tun_ip = detected_exit(&tun_probe).to_owned();
+    let tun_matches = agreed_exit(&proxy_probe, &tun_probe);
+    let mut detected_tz = String::new();
+    let mut country_code = proxy_probe.loc.clone().unwrap_or_default();
     let mut city = String::new();
     let mut isp = String::new();
 
-    if !exit_ip.is_empty() {
-        let mut geo_clients: Vec<&reqwest::Client> = Vec::with_capacity(2);
-        if proxy_probe.reachable {
-            if let Some(pc) = proxy_client.as_ref() {
-                geo_clients.push(pc);
-            }
-        }
-        if has_tun {
-            if let Some(dc) = direct_client.as_ref() {
-                geo_clients.push(dc);
-            }
-        }
-        let trace_loc = proxy_probe.loc.as_deref().or(tun_probe.loc.as_deref());
-        let trace_colo = proxy_probe.colo.as_deref().or(tun_probe.colo.as_deref());
-        let (tz_opt, cc_opt, g_city, g_isp) = lookup_ip_geo(&geo_clients, &exit_ip, trace_loc, trace_colo).await;
+    if let Some(client) = proxy_client.as_ref().filter(|_| {
+        allow_setup_geo(&cfg.expected_ip, &exit_ip, tun_matches, api_edge.as_ref())
+    }) {
+        let (tz_opt, cc_opt, g_city, g_isp) = lookup_ip_geo(
+            client, &exit_ip, proxy_probe.loc.as_deref(), proxy_probe.colo.as_deref(),
+        ).await;
         if let Some(tz) = tz_opt {
             detected_tz = tz;
         }
@@ -277,8 +275,8 @@ pub async fn detect_environment(cfg: &ShieldConfig, preferred_port: Option<u16>)
     DetectResult {
         proxy_port: chosen_port,
         proxy_port_open: chosen_port != 0 && (!open_ports.is_empty() || proxy_probe.reachable),
-        proxy_reachable: proxy_probe.reachable,
-        tun_matches: proxy_probe.verified_for(&exit_ip) && tun_probe.verified_for(&exit_ip),
+        proxy_reachable: !exit_ip.is_empty(),
+        tun_matches,
         exit_ip,
         tun_ip,
         system_canary,
@@ -294,26 +292,33 @@ pub async fn detect_environment(cfg: &ShieldConfig, preferred_port: Option<u16>)
     }
 }
 
-/// Safely re-align the active profile's `target_tz` when the bound exit IP is unchanged but
-/// multi-source GeoIP voting established a different timezone than a legacy single-source value.
-/// Preserves name/color/port/bindings and never trips the 0ms gate or kills running sessions.
-pub fn align_active_timezone(
+fn timezone_error(cfg: &ShieldConfig, message: &str) -> crate::profiles::ProfileActionOutcome {
+    crate::profiles::ProfileActionOutcome {
+        ok: false,
+        message: message.into(),
+        store: crate::profiles::load_profiles(cfg),
+    }
+}
+
+/// Re-check the complete identity, even if multiple spaces share the same exit IP.
+/// upsert_if_current repeats this comparison under the profile write lock.
+fn align_reviewed_timezone(
     cfg: &ShieldConfig,
-    expected_ip: &str,
+    reviewed: &crate::profiles::IdentityProfile,
     voted_tz: &str,
 ) -> crate::profiles::ProfileActionOutcome {
-    let current = crate::profiles::active_profile(cfg);
-    let clean_expected = expected_ip.trim();
-    if clean_expected.is_empty() || current.expected_ip != clean_expected {
-        return crate::profiles::ProfileActionOutcome {
-            ok: false,
-            message: format!(
-                "当前空间绑定出口（{}）与检测出口（{}）不一致，未修改时区配置",
-                current.expected_ip, clean_expected
-            ),
-            store: crate::profiles::load_profiles(cfg),
-        };
+    let _route = match crate::space_switch::acquire_route_op_lock(cfg) {
+        Ok(lock) => lock,
+        Err(message) => return timezone_error(cfg, &message),
+    };
+    let fresh = ShieldConfig::from_home(cfg.home_dir.clone());
+    let Ok(current) = crate::profiles::strict_active_profile(&fresh) else {
+        return timezone_error(&fresh, "无法确认当前身份空间，未修改时区。");
+    };
+    if current != *reviewed || !fresh.is_ip_configured() || current.expected_ip != fresh.expected_ip {
+        return timezone_error(&fresh, "空间配置已变化，请重新检测出口。");
     }
+    let cfg = &fresh;
     let clean_tz = match crate::setup::validate_tz_input(voted_tz) {
         Ok(tz) => tz,
         Err(message) => {
@@ -363,50 +368,97 @@ pub fn align_active_timezone(
     out
 }
 
-/// Resolve the active profile's real exit timezone via cached purity (if exit IP matches) or
-/// live multi-source HTTPS GeoIP voting, then safely align `profiles.json` + `target_tz`.
+pub fn align_active_timezone(
+    cfg: &ShieldConfig,
+    expected_ip: &str,
+    voted_tz: &str,
+) -> crate::profiles::ProfileActionOutcome {
+    match crate::profiles::strict_active_profile(cfg) {
+        Ok(active) if active.expected_ip == expected_ip.trim() => align_reviewed_timezone(cfg, &active, voted_tz),
+        _ => timezone_error(cfg, "无法确认当前空间与检测出口一致，未修改时区。"),
+    }
+}
+
+/// A cached report is neither proof of the current route nor a binding to an identity.
 pub async fn align_active_profile_timezone_cli(
     cfg: &ShieldConfig,
     explicit_tz: Option<&str>,
 ) -> crate::profiles::ProfileActionOutcome {
-    let active = crate::profiles::active_profile(cfg);
-    if active.expected_ip.is_empty() || active.expected_ip == "未配置" {
-        return crate::profiles::ProfileActionOutcome {
-            ok: false,
-            message: "尚未配置白名单出口 IP，无法对齐时区".into(),
-            store: crate::profiles::load_profiles(cfg),
-        };
+    if !cfg.is_ip_configured() {
+        return timezone_error(cfg, "尚未配置白名单出口 IP，无法对齐时区。");
     }
-    let resolved_tz = if let Some(tz) = explicit_tz.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(tz.to_string())
-    } else {
-        let cached = std::fs::read_to_string(cfg.config_dir.join("last_purity.json"))
-            .ok()
-            .and_then(|s| serde_json::from_str::<crate::purity::PurityReport>(&s).ok())
-            .filter(|r| r.exit_ip == active.expected_ip)
-            .and_then(|r| r.ip_timezone);
-        match cached {
-            Some(tz) => Some(tz),
-            None => {
-                let pc = build_proxy_client(cfg, 6).ok();
-                let dc = build_system_v4_client(cfg, 6).ok();
-                let clients: Vec<_> = pc.iter().chain(dc.iter()).collect();
-                lookup_ip_geo(&clients, &active.expected_ip, None, None).await.0
-            }
-        }
+    if let Some(tz) = explicit_tz.map(str::trim).filter(|s| !s.is_empty()) {
+        return align_active_timezone(cfg, &cfg.expected_ip, tz);
+    }
+    let Some(route) = crate::exit_lease::verified_gate_route(cfg) else {
+        return timezone_error(cfg, "请先核验当前出口并确认闸门已放行，再对齐时区。");
     };
-    match resolved_tz {
-        Some(tz) => align_active_timezone(cfg, &active.expected_ip, &tz),
-        None => crate::profiles::ProfileActionOutcome {
-            ok: false,
-            message: "暂未能通过多源 GeoIP 获取当前出口的真实时区，请先检查代理连通性".into(),
-            store: crate::profiles::load_profiles(cfg),
-        },
+    let mut gated = cfg.clone();
+    gated.proxy_port = route.port;
+    let Ok(client) = build_proxy_client(&gated, 6) else {
+        return timezone_error(cfg, "无法连接保护闸门，未修改时区。");
+    };
+    let Some(tz) = lookup_ip_geo(&client, &route.profile.expected_ip, route.country.as_deref(), None).await.0 else {
+        return timezone_error(cfg, "当前出口的时区信息不足，请稍后重试或手动指定时区。");
+    };
+    if crate::exit_lease::verified_gate_route(cfg).as_ref() != Some(&route) {
+        return timezone_error(cfg, "核验期间线路已变化，请重新检测。");
     }
+    align_reviewed_timezone(cfg, &route.profile, &tz)
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn system_canary_alone_never_fills_the_exit_or_authorizes_geolocation() {
+        use super::{agreed_exit, allow_setup_geo, detected_exit};
+        use crate::probe::ChannelProbe;
+        let offline = ChannelProbe::unreachable();
+        let mut web = ChannelProbe {
+            reachable: true, ip: "1.1.1.1".into(), loc: Some("US".into()), ..offline.clone()
+        };
+        let mut system = web.clone();
+        assert!(detected_exit(&offline).is_empty());
+        assert!(!agreed_exit(&offline, &system));
+        assert!(agreed_exit(&web, &system));
+        assert!(allow_setup_geo("未配置", &web.ip, true, None));
+        assert!(!allow_setup_geo("未配置", &web.ip, false, None));
+        assert!(!allow_setup_geo("8.8.8.8", &web.ip, true, Some(&web)));
+        assert!(!allow_setup_geo(&web.ip, &web.ip, true, None));
+        assert!(allow_setup_geo(&web.ip, &web.ip, true, Some(&web)));
+        system.ip = "8.8.8.8".into();
+        assert!(!agreed_exit(&web, &system));
+        assert!(!allow_setup_geo(&web.ip, &web.ip, true, Some(&system)));
+        system.ip = web.ip.clone();
+        system.loc = None;
+        assert!(!agreed_exit(&web, &system));
+        for ip in ["127.0.0.1", "10.0.0.1", "198.18.0.25", "::1", ""] {
+            web.ip = ip.into();
+            assert!(detected_exit(&web).is_empty());
+            assert!(!agreed_exit(&web, &web));
+        }
+    }
+
+    #[tokio::test]
+    async fn automatic_timezone_requires_a_live_route_and_an_unchanged_identity() {
+        let home = crate::TestTempPath(std::env::temp_dir().join(format!(
+            "cs-tz-offline-{}", std::process::id()
+        )));
+        let cfg_dir = home.0.join(".config/claude-guard");
+        std::fs::create_dir_all(&cfg_dir).unwrap();
+        std::fs::write(cfg_dir.join("expected_ip"), "1.1.1.1").unwrap();
+        std::fs::write(cfg_dir.join("proxy_port"), "7897").unwrap();
+        std::fs::write(cfg_dir.join("target_tz"), "America/New_York").unwrap();
+        let cfg = super::ShieldConfig::from_home(home.0.clone());
+        let mut reviewed = crate::profiles::strict_active_profile(&cfg).unwrap();
+        reviewed.id = "other".into();
+        assert!(!super::align_reviewed_timezone(&cfg, &reviewed, "Asia/Tokyo").ok);
+        assert!(!super::align_active_profile_timezone_cli(&cfg, None).await.ok);
+        std::fs::write(cfg_dir.join("profiles.json"), "{").unwrap();
+        assert!(!super::align_active_profile_timezone_cli(&cfg, Some("Asia/Tokyo")).await.ok);
+        assert_eq!(std::fs::read_to_string(cfg_dir.join("target_tz")).unwrap(), "America/New_York");
+    }
+
     #[test]
     fn proxy_discovery_excludes_gate_and_preserves_mixed_port_priority() {
         let ports = super::proxy_candidates(Some(7897), Some(7900), 7897, 7890);
