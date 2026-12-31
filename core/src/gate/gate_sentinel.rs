@@ -7,7 +7,7 @@
 //! - Latches a 30s auto-reopen cooldown (`FlapGuard`) on rapid repeated protective trips (3+/120s).
 
 use crate::gate_supervisor::{port_only_backend, GateVerifierConfig};
-use crate::probe::{fetch_trace_body, is_valid_ip_str};
+use crate::probe::{fetch_trace_body, is_valid_ip_str, TraceFailure};
 use crate::purity_score::is_region_supported;
 use reqwest::Client;
 use std::collections::VecDeque;
@@ -311,8 +311,12 @@ impl SentinelProbePool {
             for _ in 0..2 {
                 let Some(client) = primary.as_ref() else { break };
                 let deadline = Instant::now() + SENTINEL_PROBE_TIMEOUT;
-                let Some((ip, loc, colo)) = fetch_trace(client, override_url, CLAUDE_TRACE_URLS, deadline).await else {
-                    continue;
+                let (ip, loc, colo) = match fetch_route_trace(client, override_url, CLAUDE_TRACE_URLS, deadline, upstream_port).await {
+                    Ok(trace) => trace,
+                    Err(TraceFailure::ConnectionRefused) => return Err(SentinelVerdict::Trip {
+                        reason: "backend_restart", observed_ip: Some("unreachable".into()),
+                    }),
+                    Err(TraceFailure::Unavailable) => continue,
                 };
                 if ip != expected_ip {
                     return Err(SentinelVerdict::Trip { reason: "ip_drift", observed_ip: Some(ip) });
@@ -406,6 +410,16 @@ pub(crate) async fn fetch_trace(
     default_urls: &[&str],
     deadline: Instant,
 ) -> Option<(String, Option<String>, Option<String>)> {
+    fetch_route_trace(client, override_url, default_urls, deadline, 0).await.ok()
+}
+
+pub(crate) async fn fetch_route_trace(
+    client: &Client,
+    override_url: Option<&str>,
+    default_urls: &[&str],
+    deadline: Instant,
+    upstream_port: u16,
+) -> Result<(String, Option<String>, Option<String>), TraceFailure> {
     let single = [override_url.unwrap_or("")];
     let urls: &[&str] = if override_url.is_some() { &single } else { default_urls };
     for &url in urls {
@@ -413,16 +427,21 @@ pub(crate) async fn fetch_trace(
         if rem.is_zero() {
             break;
         }
-        let Some((body, _)) = fetch_trace_body(client, url, deadline, rem).await else { continue };
+        let body = match fetch_trace_body(client, url, deadline, rem).await {
+            Ok((body, _)) => body,
+            // All candidates share this listener. A retry could hit its replacement.
+            Err(TraceFailure::ConnectionRefused) if upstream_port != 0 => return Err(TraceFailure::ConnectionRefused),
+            Err(_) => continue,
+        };
         if let Some(trace) = crate::service_route::trace_for_url(&body, url) {
-            return Some((trace.ip, trace.loc, trace.colo));
+            return Ok((trace.ip, trace.loc, trace.colo));
         }
         let plain = body.trim();
         if override_url.is_some() && is_valid_ip_str(plain) {
-            return Some((plain.to_string(), None, None));
+            return Ok((plain.to_string(), None, None));
         }
     }
-    None
+    Err(TraceFailure::Unavailable)
 }
 
 pub(crate) fn is_split_egress_transit_eligible(loc: Option<&str>, has_active_tun: bool) -> bool {
@@ -691,7 +710,7 @@ pub(crate) async fn wait_and_auto_reverify(
             }
         }
         Err(fail) => {
-            if matches!(fail.reason, "offline" | "unknown_exit") {
+            if matches!(fail.reason, "offline" | "unknown_exit" | "backend_restart") {
                 sentinel.reset();
             }
             // A selection change is only a hold. Escalate once a service trace
@@ -710,80 +729,5 @@ pub(crate) async fn wait_and_auto_reverify(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn rapid_switch_probe_must_use_a_new_transport_and_reject_redirects() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let serve = tokio::spawn(async move {
-            for n in 1..=4 {
-                let (mut socket, _) = listener.accept().await.unwrap();
-                tokio::spawn(async move {
-                    let mut buf = [0; 1024];
-                    while matches!(socket.read(&mut buf).await, Ok(b) if b > 0) {
-                        let reply = if n == 3 && !String::from_utf8_lossy(&buf).contains("/next") {
-                            "HTTP/1.1 302 Found\r\nLocation: http://probe.invalid/next\r\nContent-Length: 0\r\n\r\n".into()
-                        } else {
-                            format!("HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n192.0.2.{n}")
-                        };
-                        if socket.write_all(reply.as_bytes()).await.is_err() { break; }
-                    }
-                });
-            }
-        });
-        let client = build_warm_proxy_client(port, Duration::from_secs(1)).unwrap();
-        let probe = || fetch_trace(&client, Some("http://probe.invalid/trace"), &[], Instant::now() + Duration::from_secs(1));
-        assert_eq!(probe().await.unwrap().0, "192.0.2.1");
-        assert_eq!(probe().await.unwrap().0, "192.0.2.2", "pooled sockets can remain on an old route indefinitely");
-        assert!(probe().await.is_none());
-        let cfg = crate::config::ShieldConfig::from_home(std::env::temp_dir());
-        let mut verifier = GateVerifierConfig::live(cfg);
-        verifier.trace_url_override = Some("http://probe.invalid/trace".into());
-        let mut pool = SentinelProbePool::new(port);
-        let verdict = pool.verify_live(&verifier, port, "192.0.2.4", false, None).await;
-        assert!(matches!(verdict, SentinelVerdict::Trip { .. }), "a matching IP without region proof is insufficient");
-        serve.abort();
-    }
-
-    #[test]
-    fn anomaly_tracker_cuts_on_abrupt_reset_or_synchronized_wave_only() {
-        let tracker = UpstreamAnomalyTracker::new();
-        tracker.last_verified_ms.store(u64::MAX, Ordering::Release);
-        assert!(tracker.needs_pre_connect_fence(), "clock rollback must require fresh verification");
-        tracker.mark_exit_verified();
-        assert!(!tracker.needs_pre_connect_fence());
-        assert!(!tracker.record_upstream_anomaly(false), "single clean EOF must not false-trip");
-        assert!(tracker.take_reverify_requested(), "single EOF still requests immediate exit reverify");
-        assert!(tracker.record_upstream_anomaly(false), "second drop inside 1.5s wave must cut");
-        tracker.reset();
-        assert!(tracker.record_upstream_anomaly(true), "explicit upstream TCP RST must cut immediately");
-    }
-
-    #[test]
-    fn flap_guard_latches_after_three_protective_trips_and_ignores_sleep_pause() {
-        let (fg, t0) = (FlapGuard::new(), Instant::now());
-        for r in ["system_sleep", "manual_pause", "space_switch"] {
-            assert!(!fg.record_trip_at(Some(r), t0));
-        }
-        assert!(fg.auto_reopen_cooldown_at(t0).is_none());
-        assert!(!fg.record_trip_at(Some("backend_restart"), t0));
-        assert!(!fg.record_trip_at(Some("transit_hop"), t0 + Duration::from_secs(10)));
-        assert!(fg.record_trip_at(Some("ip_drift"), t0 + Duration::from_secs(20)));
-        assert!(fg.auto_reopen_cooldown_at(t0 + Duration::from_secs(25)).is_some());
-        assert!(fg.auto_reopen_cooldown_at(t0 + Duration::from_secs(55)).is_none());
-        assert!(fg.record_trip_at(Some("upstream_wave_drop"), t0 + Duration::from_secs(25)));
-        fg.clear_cooldown();
-        assert!(fg.auto_reopen_cooldown_at(t0 + Duration::from_secs(26)).is_none());
-    }
-
-    #[test]
-    fn auto_reverify_blocks_premature_open_while_tun_differs() {
-        assert!(!direct_tun_compatible("192.220.61.94", Some(&("120.229.199.6".into(), Some("CN".into()), None))));
-        assert!(!direct_tun_compatible("192.220.61.94", Some(&("192.220.61.94".into(), Some("CN".into()), None))));
-        assert!(direct_tun_compatible("192.220.61.94", Some(&("192.220.61.94".into(), Some("US".into()), None))));
-        assert!(direct_tun_compatible("192.220.61.94", None));
-    }
-}
+#[path = "gate_sentinel_tests.rs"]
+mod tests;

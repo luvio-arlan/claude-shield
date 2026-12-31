@@ -1,7 +1,7 @@
 //! One restore policy for IPC, manual checks and autonomous recovery.
 use super::*;
 use crate::gate_sentinel::{
-    direct_tun_compatible, fetch_direct_system_trace, CLAUDE_TRACE_URLS, TRANSIT_PROBE_TIMEOUT,
+    direct_tun_compatible, fetch_direct_system_trace, fetch_route_trace, CLAUDE_TRACE_URLS, TRANSIT_PROBE_TIMEOUT,
 };
 
 const POST_TRIP_OBSERVE_TIMEOUT: Duration = Duration::from_millis(1800);
@@ -133,11 +133,12 @@ pub(crate) async fn verify_exit_for_restore_with_client(
         )
         .await
     };
-    let probe = fetch_trace(
+    let probe = fetch_route_trace(
         client,
         verifier.trace_url_override.as_deref(),
         CLAUDE_TRACE_URLS,
         deadline,
+        upstream_port,
     );
     // Do not let a slow system canary delay a confirmed service mismatch.
     tokio::pin!(direct);
@@ -146,9 +147,10 @@ pub(crate) async fn verify_exit_for_restore_with_client(
         result = &mut probe => (result, None),
         result = &mut direct => (probe.await, Some(result)),
     };
-    let Some((exit_ip, loc, colo)) = probed else {
+    let Ok((exit_ip, loc, colo)) = probed else {
+        let refused = matches!(probed, Err(crate::probe::TraceFailure::ConnectionRefused));
         return fail(
-            "offline",
+            if refused { "backend_restart" } else { "offline" },
             Some("unreachable".into()),
             Some(cfg.expected_ip),
             if upstream_port == 0 { crate::vpn::UNAVAILABLE.into() } else {

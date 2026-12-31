@@ -303,28 +303,52 @@ pub async fn probe_trace_channel(
     probe_trace_channel_with_provenance(client, primary_url, measure_rtt).await.0
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TraceFailure {
+    ConnectionRefused,
+    Unavailable,
+}
+
+impl TraceFailure {
+    // Only a transport refusal is evidence that a local proxy stopped listening.
+    // HTTP, tunnel, TLS, DNS and timeout errors carry no such evidence.
+    fn from_request(err: reqwest::Error) -> Self {
+        if err.is_connect() {
+            let mut source = std::error::Error::source(&err);
+            while let Some(cause) = source {
+                if cause.downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::ConnectionRefused) {
+                    return Self::ConnectionRefused;
+                }
+                source = cause.source();
+            }
+        }
+        Self::Unavailable
+    }
+}
+
 pub(crate) async fn fetch_trace_body(
     client: &Client,
     url: &str,
     deadline: Instant,
     attempt_cap: Duration,
-) -> Option<(String, u64)> {
+) -> Result<(String, u64), TraceFailure> {
     let rem = deadline.saturating_duration_since(Instant::now());
     if rem.is_zero() {
-        return None;
+        return Err(TraceFailure::Unavailable);
     }
     let send_cap = live_trace_attempt_timeout(rem, attempt_cap);
     let t0 = Instant::now();
     // Headers and body share one attempt budget so a stalled body cannot starve fallback.
     let body = tokio::time::timeout(send_cap, async {
-        let resp = client.get(url).send().await.ok()?;
+        let resp = client.get(url).send().await.map_err(TraceFailure::from_request)?;
         // A redirect to a different trace endpoint cannot verify the requested edge.
         if !resp.status().is_success() || resp.url().as_str() != url {
-            return None;
+            return Err(TraceFailure::Unavailable);
         }
-        read_bounded_text(resp, MAX_TRACE_BODY_BYTES).await
-    }).await.ok()??;
-    Some((body, t0.elapsed().as_millis().max(1) as u64))
+        read_bounded_text(resp, MAX_TRACE_BODY_BYTES).await.ok_or(TraceFailure::Unavailable)
+    }).await.map_err(|_| TraceFailure::Unavailable)??;
+    Ok((body, t0.elapsed().as_millis().max(1) as u64))
 }
 
 pub(crate) async fn probe_trace_channel_with_provenance(
@@ -334,7 +358,7 @@ pub(crate) async fn probe_trace_channel_with_provenance(
 ) -> (ChannelProbe, bool) {
     let deadline = Instant::now() + ONE_SHOT_TRACE_TOTAL_BUDGET;
     for (cand_idx, trace_url) in trace_url_candidates(primary_url).into_iter().enumerate() {
-        let Some((body, _)) = fetch_trace_body(client, trace_url, deadline, ONE_SHOT_TRACE_ATTEMPT_BUDGET).await else {
+        let Ok((body, _)) = fetch_trace_body(client, trace_url, deadline, ONE_SHOT_TRACE_ATTEMPT_BUDGET).await else {
             if Instant::now() >= deadline { break; }
             continue;
         };
@@ -483,7 +507,7 @@ pub(crate) async fn probe_trace_candidates_live(
 ) -> (ChannelProbe, bool) {
     let deadline = Instant::now() + budget.total;
     for (cand_idx, &trace_url) in cf_urls.iter().enumerate() {
-        let Some((body, first_ms)) = fetch_trace_body(client, trace_url, deadline, budget.attempt).await else {
+        let Ok((body, first_ms)) = fetch_trace_body(client, trace_url, deadline, budget.attempt).await else {
             if Instant::now() >= deadline { break; }
             continue;
         };

@@ -45,7 +45,7 @@ async fn fresh_service_trace(port: u16, url: &str) -> ChannelProbe {
 
 pub(crate) async fn read_service_trace(client: &reqwest::Client, url: &str) -> ChannelProbe {
     let deadline = Instant::now() + SERVICE_TIMEOUT;
-    let Some((body, _)) = fetch_trace_body(client, url, deadline, SERVICE_TIMEOUT).await else {
+    let Ok((body, _)) = fetch_trace_body(client, url, deadline, SERVICE_TIMEOUT).await else {
         return ChannelProbe::unreachable();
     };
     let Some(t) = trace_for_url(&body, url) else { return ChannelProbe::unreachable() };
