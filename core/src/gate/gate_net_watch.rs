@@ -330,6 +330,14 @@ mod macos {
         found
     }
 
+    pub(crate) fn owns_tcp_pair(pid: i32, local: u16, remote: u16) -> bool {
+        let mut fds = Vec::with_capacity(128);
+        let mut buf = [0u8; SOCKET_FDINFO_SIZE];
+        scan_pid_tcp_sockets(pid, &mut fds, &mut buf, &mut |_, lp, rp, _, _| {
+            (lp == local && rp == remote).then_some(())
+        }).is_some()
+    }
+
     pub fn lookup_tcp_client_process(
         client_port: u16,
         server_port: u16,
@@ -671,7 +679,7 @@ mod macos {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) use macos::{active_ipv4_interfaces, process_basename_for_pid};
+pub(crate) use macos::{active_ipv4_interfaces, owns_tcp_pair, process_basename_for_pid};
 #[cfg(target_os = "macos")]
 pub use macos::{
     find_tcp_listener_process, lookup_tcp_client_process, pid_identity, snapshot_utun_ipv4,

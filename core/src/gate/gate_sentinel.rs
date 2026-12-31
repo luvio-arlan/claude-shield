@@ -474,6 +474,8 @@ pub async fn fence_claude_pre_connect(
     let Some(v) = rt.verifier() else { return true };
     let mut cut = rt.subscribe_cut();
     let open_seq = rt.current_mode_seq();
+    #[cfg(target_os = "macos")]
+    crate::selection_watch::CONNECTING.notify_one();
     let arrived = Instant::now();
     let mut last = tokio::select! {
         biased;
@@ -700,7 +702,15 @@ pub(crate) async fn wait_and_auto_reverify(
             if matches!(fail.reason, "offline" | "unknown_exit") {
                 sentinel.reset();
             }
-            rt.set_observed_exit_ip_if_closed(closed_seq, fail.observed_exit_ip);
+            // A selection change is only a hold. Escalate once a service trace
+            // actually proves drift, never on a timeout or a neutral observation.
+            if reason.as_deref() == Some("exit_verifying") && matches!(fail.reason, "drift" | "api_drift")
+                && fail.observed_exit_ip.is_some() && fail.observed_exit_ip != fail.expected_ip {
+                let cause = if fail.reason == "drift" { "ip_drift" } else { fail.reason };
+                crate::gate_supervisor::trip_from_supervisor_observed(
+                    rt, verifier, Some(closed_seq), cause, target_port, fail.backend, fail.observed_exit_ip,
+                ).await;
+            } else { rt.set_observed_exit_ip_if_closed(closed_seq, fail.observed_exit_ip); }
             *attempt = (*attempt).saturating_add(1);
         }
     }

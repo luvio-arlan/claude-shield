@@ -492,6 +492,10 @@ pub async fn run_gate_daemon(cfg: &ShieldConfig) -> Result<(), String> {
     let _sig_guard = install_term_signal_bridge(Arc::clone(&rt));
     let verifier = Arc::new(crate::gate_supervisor::GateVerifierConfig::live(cfg.clone()));
     rt.set_verifier(Arc::clone(&verifier));
+    #[cfg(target_os = "macos")]
+    if crate::aegis_install::is_real_home(&cfg) {
+        tokio::spawn(crate::selection_watch::watch(Arc::clone(&rt), cfg.home_dir.clone()));
+    }
     let _supervisor = crate::gate_supervisor::spawn_gate_supervisor(Arc::clone(&rt), verifier, Duration::from_secs(1));
     let flusher = crate::shield_events::spawn_gate_flusher(cfg.clone(), Arc::clone(&rt));
     run_gate_daemon_with_listeners(tcp_listener, ipc_listener, &sock_path, Arc::clone(&rt)).await;

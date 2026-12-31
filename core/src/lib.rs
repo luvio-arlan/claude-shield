@@ -45,6 +45,9 @@ pub mod gate_lifecycle;
 pub mod gate_net_watch;
 #[path = "gate/vpn.rs"]
 mod vpn;
+#[cfg(target_os = "macos")]
+#[path = "gate/selection_watch.rs"]
+mod selection_watch;
 #[path = "gate/gate_supervisor.rs"]
 pub mod gate_supervisor;
 #[path = "gate/gate_watch.rs"]

@@ -48,7 +48,7 @@ impl GateRuntime {
             g.clone_from(&stored_reason);
         }
         if let Ok(mut g) = self.observed_exit_ip.write() {
-            if port.is_some() || observed_ip.is_some() || prev.is_open() {
+            if port.is_some() || observed_ip.is_some() || prev.is_open() || stored_reason.as_deref() == Some("exit_verifying") {
                 *g = observed_ip;
             }
         }
@@ -144,6 +144,15 @@ impl GateRuntime {
             if *self.shutdown_tx.borrow() || expected_seq.is_some_and(|s| self.mode_seq.load(Ordering::Acquire) != s)
                 || (refuse_paused && self.fast_control().0 == GateMode::Paused)
             { return Ok(false); }
+            // A late UI recheck can finish just after autonomous recovery. An
+            // identical verified open must not invalidate in-flight connections.
+            let (mode, port, telemetry) = self.fast_control();
+            if mode.is_open() && expected_seq.is_some() && vpn_route.is_some()
+                && upstream_port == Some(port) && telemetry_block.unwrap_or(telemetry) == telemetry
+                && *self.vpn_route.read().unwrap_or_else(|p| p.into_inner()) == vpn_route
+            {
+                return Ok(true);
+            }
             let seq = self.mode_seq.fetch_add(1, Ordering::AcqRel) + 1;
             let rx = self.mode_state_path.as_ref().map(|path| {
                 let bytes = format_mode_state_line(&crate::pf_guard::current_boot_session_uuid(), GateMode::Open, None).into_bytes();
@@ -168,4 +177,23 @@ impl GateRuntime {
         Ok(true)
     }
 
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn duplicate_verified_open_preserves_inflight_connect_but_never_supersedes_a_cut() {
+        let rt = GateRuntime::new(17897, 7897, true);
+        let route = Some(crate::vpn::Route::new());
+        rt.set_mode(GateMode::FrozenSleep, Some("exit_verifying".into()));
+        assert!(rt.open_with_route(Some(rt.current_mode_seq()), true, Some(7897), None, route.clone()).await.unwrap());
+        let connect_seq = rt.current_mode_seq();
+        assert!(rt.open_with_route(Some(connect_seq), true, Some(7897), None, route.clone()).await.unwrap());
+        assert!(rt.mark_verified_if_open(connect_seq));
+        rt.set_mode(GateMode::FrozenSleep, Some("exit_verifying".into()));
+        assert!(!rt.open_with_route(Some(connect_seq), true, Some(7897), None, route).await.unwrap());
+        assert!(!rt.mark_verified_if_open(connect_seq));
+    }
 }
