@@ -98,7 +98,7 @@ extension ShieldDashboardView {
                 LazyVGrid(columns: fourCols, spacing: 12) {
                     dashboardLeakCard(title: "Claude 出口", value: p.serviceCheck.label, tone: p.serviceCheck.tone)
                     dashboardLeakCard(title: "DNS 通道", value: p.dnsStatus.dashboardLabel, tone: p.dnsStatus.tone)
-                    dashboardLeakCard(title: "IPv6 隔离", value: p.ipv6_leak ? "检测到泄露" : "已封闭", tone: p.ipv6_leak ? .danger : .safe)
+                    dashboardLeakCard(title: "IPv6 隔离", value: p.ipv6Label, tone: p.ipv6_leak ? .danger : (p.ipv6_rules_verified == true ? .safe : .warn))
                     dashboardLeakCard(title: "时区对齐", value: p.ip_timezone == nil ? "待确认" : (p.timezone_aligned ? "一致" : "存在偏移"), tone: p.ip_timezone == nil ? .warn : (p.timezone_aligned ? .safe : .warn))
                 }
 

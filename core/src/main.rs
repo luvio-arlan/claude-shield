@@ -599,9 +599,9 @@ async fn cmd_purity(cfg: &ShieldConfig, json_mode: bool) {
         "\x1b[32m安全\x1b[0m"
     };
     println!(
-        "DNS 检测: {}  |  IPv6 泄露: {}  |  时区对齐: {}",
+        "DNS 检测: {}  |  IPv6 隔离: {}  |  时区对齐: {}",
         dns_status_str,
-        if report.ipv6_leak { "\x1b[31m存在泄露!\x1b[0m" } else { "\x1b[32m安全\x1b[0m" },
+        if report.ipv6_leak { "存在泄露" } else if report.ipv6_route_risk { "公网路由未隔离核验" } else if report.ipv6_rules_verified { "规则已核验" } else { "未核验" },
         if report.timezone_aligned { "\x1b[32m已对齐\x1b[0m" } else { "\x1b[33m不一致\x1b[0m" }
     );
     println!("──────────────────────────────────────────────────");

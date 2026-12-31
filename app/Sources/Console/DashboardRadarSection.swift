@@ -187,10 +187,10 @@ extension ShieldDashboardView {
                 items: vm.protectionChecklist,
                 columns: useThreeMatrixCols ? 3 : 2,
                 palette: palette,
-                isBusy: vm.isAuditing || vm.isTogglingPf || vm.isHidingOriginalApp,
+                isBusy: vm.isRepairingProtection || vm.isAuditing || vm.isTogglingPf || vm.isHidingOriginalApp,
                 onAction: { handleProtectionAction($0) },
                 onRepairAll: {
-                    if vm.runProtectionRepair() == nil { vm.showToast("暂无可直接修复的项目") }
+                    vm.runProtectionRepair()
                 }
             )
 

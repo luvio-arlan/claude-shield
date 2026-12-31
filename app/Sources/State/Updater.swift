@@ -421,7 +421,7 @@ enum GitHubUpdater {
             notesSummary: parsedNotes.summary,
             highlights: parsedNotes.highlights,
             htmlURL: htmlURL,
-            zipDownloadURL: matchedZip.flatMap { URL(string: $0.browser_download_url) },
+            zipDownloadURL: currentAppTeamID() == nil ? nil : matchedZip.flatMap { URL(string: $0.browser_download_url) },
             zipAssetName: matchedZip?.name,
             zipSize: matchedZip?.size ?? 0,
             checksumURL: checksumAsset.flatMap { URL(string: $0.browser_download_url) }
@@ -530,20 +530,18 @@ enum GitHubUpdater {
         return false
     }
 
-    private static func verifyBundleSignature(_ appURL: URL, teamID: String?) async throws {
+    private static func verifyBundleSignature(_ appURL: URL, teamID: String) async throws {
         var appArgs = ["--verify", "--deep", "--strict"]
-        if let teamID {
-            appArgs += ["-R", "anchor apple generic and identifier \"com.local.claude.shield\" and certificate leaf[subject.OU] = \"\(teamID)\""]
-        }
+        appArgs += ["-R", "anchor apple generic and identifier \"com.local.claude.shield\" and certificate leaf[subject.OU] = \"\(teamID)\""]
         appArgs.append(appURL.path)
         guard (try? await runToolAsync("/usr/bin/codesign", appArgs, timeout: 20)) == true else {
             throw UpdateError.signatureVerificationFailed
         }
         let corePath = appURL.appendingPathComponent("Contents/MacOS/claude-shield-core").path
         let aegisPath = appURL.appendingPathComponent("Contents/Helpers/Aegis.app").path
-        for (path, deep) in [(corePath, false), (aegisPath, true)] where FileManager.default.fileExists(atPath: path) {
+        for (path, deep) in [(corePath, false), (aegisPath, true)] {
             var args = deep ? ["--verify", "--deep", "--strict"] : ["--verify", "--strict"]
-            if let teamID { args += ["-R", "anchor apple generic and certificate leaf[subject.OU] = \"\(teamID)\""] }
+            args += ["-R", "anchor apple generic and certificate leaf[subject.OU] = \"\(teamID)\""]
             args.append(path)
             guard (try? await runToolAsync("/usr/bin/codesign", args, timeout: 20)) == true else {
                 throw UpdateError.signatureVerificationFailed
@@ -566,6 +564,7 @@ enum GitHubUpdater {
               assetName.rangeOfCharacter(from: CharacterSet(charactersIn: "/\\:").union(.controlCharacters)) == nil else {
             throw UpdateError.invalidURL
         }
+        guard let teamID = currentAppTeamID() else { throw UpdateError.signatureVerificationFailed }
         guard let sumURL = info.checksumURL else { throw UpdateError.missingChecksumAsset }
         guard isTrustedGitHubURL(zipURL), isTrustedGitHubURL(sumURL) else { throw UpdateError.untrustedDownloadHost }
 
@@ -659,7 +658,6 @@ enum GitHubUpdater {
         }
 
         try Task.checkCancellation()
-        let teamID = currentAppTeamID()
         try await verifyBundleSignature(candidateApp, teamID: teamID)
         try Task.checkCancellation()
 
@@ -706,7 +704,7 @@ enum GitHubUpdater {
           if [[ -n "$TEAM_ID" ]]; then
             /usr/bin/codesign --verify --deep --strict -R "anchor apple generic and identifier \\"com.local.claude.shield\\" and certificate leaf[subject.OU] = \\"$TEAM_ID\\"" "$PREPARED/app" >/dev/null 2>&1 || return 2
           else
-            /usr/bin/codesign --verify --deep --strict "$PREPARED/app" >/dev/null 2>&1 || return 2
+            return 2
           fi
           if [[ -e "$TARGET_APP" || -L "$TARGET_APP" ]]; then
             mv "$TARGET_APP" "$BACKUP_APP" || return 1
@@ -764,7 +762,7 @@ enum GitHubUpdater {
 
         let helper = Process()
         helper.executableURL = URL(fileURLWithPath: "/bin/bash")
-        helper.arguments = [scriptURL.path, String(pid), candidateApp.path, targetAppPath, stagingDir.path, teamID ?? ""]
+        helper.arguments = [scriptURL.path, String(pid), candidateApp.path, targetAppPath, stagingDir.path, teamID]
         helper.standardOutput = FileHandle.nullDevice
         helper.standardError = FileHandle.nullDevice
         try helper.run()

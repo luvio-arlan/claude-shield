@@ -98,7 +98,7 @@ pub use crate::platform::PfGuardStatus;
 
 #[derive(Clone)]
 struct CachedPfStatus {
-    mtimes: [Option<SystemTime>; 4],
+    mtimes: [Option<SystemTime>; 5],
     cached_at: Instant,
     status: PfGuardStatus,
 }
@@ -108,11 +108,12 @@ fn pf_status_cache() -> &'static Mutex<Option<CachedPfStatus>> {
     CACHE.get_or_init(|| Mutex::new(None))
 }
 
-fn current_pf_mtimes() -> [Option<SystemTime>; 4] {
+fn current_pf_mtimes() -> [Option<SystemTime>; 5] {
     [
         fs::metadata(PF_ANCHOR_PATH).and_then(|m| m.modified()).ok(),
         fs::metadata(PF_CONF_PATH).and_then(|m| m.modified()).ok(),
         fs::metadata(PF_RECEIPT_PATH).and_then(|m| m.modified()).ok(),
+        fs::symlink_metadata(PF_HELPER_PATH).and_then(|m| m.modified()).ok(),
         fs::metadata(PF_DAEMON_PLIST).and_then(|m| m.modified()).ok(),
     ]
 }
@@ -443,6 +444,18 @@ fn verify_live_rules(enabled: bool, mounted: bool, loaded: &str, count: usize) -
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+fn helper_matches_bundle() -> bool {
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let core = exe.with_file_name("claude-shield-core");
+    // The desktop FFI runs inside ClaudeShield. A CLI may run from a symlink.
+    let Ok(meta) = fs::symlink_metadata(PF_HELPER_PATH) else { return false };
+    if !meta.is_file() || meta.uid() != 0 || meta.mode() & 0o022 != 0 { return false; }
+    let Ok(source) = fs::metadata(&core) else { return false };
+    if meta.len() != source.len() || meta.len() == 0 { return false; }
+    matches!((fs::read(core), fs::read(PF_HELPER_PATH)), (Ok(a), Ok(b)) if a == b)
+}
+
 fn compute_pf_guard_status() -> PfGuardStatus {
     let anchor_content = fs::read_to_string(PF_ANCHOR_PATH).ok();
     let anchor_file_exists = anchor_content.is_some();
@@ -481,6 +494,11 @@ fn compute_pf_guard_status() -> PfGuardStatus {
             String::new(), None, "无法读取当前防火墙规则，尚未确认生效".into());
     }
 
+    #[cfg(target_os = "macos")]
+    if configured && (!launch_daemon_installed || !helper_matches_bundle()) {
+        return make_status(anchor_file_exists, pf_conf_hooked, launch_daemon_installed, false, 0,
+            String::new(), None, "防火墙助手缺失或与当前版本不一致，请重新激活以同步助手".into());
+    }
     if configured {
         if let Some(ref content) = anchor_content {
             let expected_hash = anchor_content_hash(content);
@@ -608,8 +626,8 @@ pub fn enable_pf_guard(cfg: &ShieldConfig) -> Result<String, String> {
     let count = apply_pf_rules(&rules, previous.as_deref())?;
 
     if let Err(daemon_err) = install_pf_launch_daemon(cfg.proxy_port) {
-        return Ok(format!(
-            "系统级防泄露已验证生效（{} 条规则），但开机自恢复守护写入失败：{}",
+        return Err(format!(
+            "当前已加载 {} 条规则，但开机助手未同步，请重新激活：{}",
             count, daemon_err
         ));
     }

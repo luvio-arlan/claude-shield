@@ -39,13 +39,53 @@ fn public_v4(addr: &std::net::SocketAddr) -> bool {
 // Probe URLs are fixed public endpoints. Do not follow redirects to literal IPs,
 // which bypass reqwest's resolver; filter DNS answers before dialing as well.
 #[cfg(target_os = "macos")]
-struct PublicV4;
+struct PublicV4(String);
+
+// Resolve over HTTPS inside the selected tunnel. A fixed bootstrap address
+// avoids recursively falling back to the host resolver. No redirects or retries
+// through another interface when the tunnel is unavailable.
+#[cfg(target_os = "macos")]
+fn dns_answers(body: &[u8], host: &str, port: u16) -> Option<Vec<std::net::SocketAddr>> {
+    let json: serde_json::Value = serde_json::from_slice(body).ok()?;
+    if json["Status"] != 0 || json["TC"] != false || json["Question"][0]["type"] != 1
+        || !json["Question"][0]["name"].as_str()?.trim_end_matches('.').eq_ignore_ascii_case(host.trim_end_matches('.')) {
+        return None;
+    }
+    let addresses: Vec<_> = json["Answer"].as_array()?.iter()
+        .filter(|rr| rr["type"] == 1)
+        .filter_map(|rr| rr["data"].as_str()?.parse::<std::net::Ipv4Addr>().ok())
+        .map(|ip| std::net::SocketAddr::from((ip, port)))
+        .filter(public_v4).collect();
+    (!addresses.is_empty()).then_some(addresses)
+}
+
+#[cfg(target_os = "macos")]
+async fn tunnel_answers(iface: &str, host: &str, port: u16) -> Option<Vec<std::net::SocketAddr>> {
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        let addr = std::net::SocketAddr::new(ip, port);
+        return public_v4(&addr).then_some(vec![addr]);
+    }
+    if !host.contains('.') || host.ends_with(".local") || host.len() > 254
+        || !host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')) { return None; }
+    let client = reqwest::Client::builder().no_proxy().interface(iface)
+        .resolve("cloudflare-dns.com", std::net::SocketAddr::from(([1, 1, 1, 1], 443)))
+        .redirect(reqwest::redirect::Policy::none()).timeout(std::time::Duration::from_secs(3))
+        .build().ok()?;
+    let response = client.get("https://cloudflare-dns.com/dns-query")
+        .query(&[("name", host), ("type", "A")]).header("Accept", "application/dns-json")
+        .send().await.ok()?.error_for_status().ok()?;
+    let bytes = crate::probe::read_bounded_bytes(response, 65536).await?;
+    dns_answers(&bytes, host, port)
+}
+
 #[cfg(target_os = "macos")]
 impl reqwest::dns::Resolve for PublicV4 {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let iface = self.0.clone();
         Box::pin(async move {
-            let addrs = tokio::net::lookup_host((name.as_str().to_owned(), 0)).await?;
-            Ok(Box::new(addrs.filter(public_v4)) as reqwest::dns::Addrs)
+            let addrs = tunnel_answers(&iface, name.as_str(), 0).await
+                .ok_or_else(|| std::io::Error::other(UNAVAILABLE))?;
+            Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
         })
     }
 }
@@ -53,11 +93,12 @@ impl reqwest::dns::Resolve for PublicV4 {
 pub fn client(port: u16) -> Result<reqwest::ClientBuilder, String> {
     if port == 0 {
         #[cfg(target_os = "macos")]
-        return Ok(reqwest::Client::builder()
-            .no_proxy()
-            .interface(&interface()?)
-            .dns_resolver(std::sync::Arc::new(PublicV4))
-            .redirect(reqwest::redirect::Policy::none()));
+        {
+            let iface = interface()?;
+            return Ok(reqwest::Client::builder().no_proxy().interface(&iface)
+                .dns_resolver(std::sync::Arc::new(PublicV4(iface)))
+                .redirect(reqwest::redirect::Policy::none()));
+        }
         #[cfg(not(target_os = "macos"))]
         return Err(UNAVAILABLE.into());
     }
@@ -105,10 +146,12 @@ pub(crate) async fn confirm_default_service(route: &Route, url: &str, timeout: s
     if !matches!(url, crate::service_route::WEB_TRACE | crate::service_route::API_TRACE) { return None; }
     let url = reqwest::Url::parse(url).ok()?;
     let host = url.host_str()?;
-    let answers = tokio::net::lookup_host((host, 443)).await.ok()?;
+    let resolver = selected_tunnel(route, route_source(std::net::SocketAddr::from(([1, 1, 1, 1], 443))))?;
+    let answers = tunnel_answers(&resolver, host, 443).await?;
     let mut checked = None;
-    for addr in answers.filter(|a| a.is_ipv4()) {
+    for addr in answers {
         let iface = service_tunnel(route, route_source(addr), addr)?;
+        if iface != resolver { return None; }
         if checked.get_or_insert((addr, iface.clone())).1 != iface { return None; }
     }
     let (addr, iface) = checked?;
@@ -147,11 +190,9 @@ async fn connect(host: &str, port: u16, route: &Route) -> Result<tokio::net::Tcp
     }
     let selected = select_interface(route.keys().cloned())?;
     if *route != crate::gate_net_watch::snapshot_utun_ipv4() { return Err(UNAVAILABLE.into()); }
-    let addresses = tokio::net::lookup_host((host, port))
-        .await
-        .map_err(|e| e.to_string())?;
+    let addresses = tunnel_answers(&selected, host, port).await.ok_or(UNAVAILABLE)?;
     let name = CString::new(selected.as_str()).map_err(|_| UNAVAILABLE)?;
-    for addr in addresses.filter(public_v4) {
+    for addr in addresses.into_iter().filter(public_v4) {
         if *route != crate::gate_net_watch::snapshot_utun_ipv4() {
             return Err(UNAVAILABLE.into());
         }
@@ -226,6 +267,14 @@ mod tests {
             assert!(service_tunnel(&route, Some(fake), target.parse().unwrap()).is_none());
         }
         assert_eq!(service_tunnel(&route, Some(other), "30.100.0.77:443".parse().unwrap()).as_deref(), Some("utun6"));
+    }
+
+    #[test]
+    fn tunnel_answers_require_matching_complete_public_records() {
+        let body = br#"{"Status":0,"TC":false,"Question":[{"type":1,"name":"example.org."}],"Answer":[{"type":1,"data":"127.0.0.1"},{"type":1,"data":"1.1.1.1"}]}"#;
+        assert_eq!(dns_answers(body, "example.org", 443).unwrap(), vec![std::net::SocketAddr::from(([1,1,1,1],443))]);
+        assert!(dns_answers(body, "other.org", 443).is_none());
+        assert!(dns_answers(b"{}", "example.org", 443).is_none());
     }
 
     #[test]

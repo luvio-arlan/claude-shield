@@ -191,10 +191,16 @@ final class AegisStore: ObservableObject {
             return
         }
         loadedProfileID = profileID
-        guard case let .loaded(snap) = result else {
+        guard case var .loaded(snap) = result else {
             if changedBeforeLoad { scheduleSave() }
             return
         }
+        let originalCount = snap.history.count
+        snap.history.removeAll { entry in
+            guard let url = URL(string: entry.url) else { return true }
+            return !Self.canRecord(url)
+        }
+        defer { if originalCount != snap.history.count { scheduleSave() } }
         if !searchChangedBeforeLoad { searchEngine = snap.searchEngine }
         if !changedBeforeLoad {
             favorites = snap.favorites.isEmpty ? Self.defaultFavorites : snap.favorites
@@ -229,7 +235,16 @@ final class AegisStore: ObservableObject {
         scheduleSave()
     }
 
+    private static func canRecord(_ url: URL) -> Bool {
+        guard url.query == nil, url.fragment == nil, url.user == nil, url.password == nil,
+              let host = url.host?.lowercased(), !["localhost", "127.0.0.1", "::1", "[::1]"].contains(host)
+        else { return false }
+        let path = url.path.lowercased()
+        return !["oauth", "authorize", "callback", "login", "token", "signin"].contains(where: path.contains)
+    }
+
     func recordVisit(url: URL, title: String) {
+        guard Self.canRecord(url) else { return }
         let abs = url.absoluteString
         guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return }
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)

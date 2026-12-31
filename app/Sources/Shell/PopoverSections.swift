@@ -30,7 +30,7 @@ extension ShieldPopoverView {
                         ? "未接管"
                         : (wantsAegisOAuth
                             ? (vm.isSystemURLRouterActive ? "在 Aegis 打开" : "点此授权接管")
-                            : "仅复制链接"),
+                            : "接管已关闭"),
                     ok: vm.isDesktopLoginTakeoverVerified
                 )
                 if needsRouterAuth {
@@ -248,7 +248,7 @@ extension ShieldPopoverView {
                 HStack(spacing: 6.5) {
                     leakPill(title: "Claude", value: p.serviceCheck.label, tone: p.serviceCheck.tone)
                     leakPill(title: "DNS", value: p.dnsStatus.compactLabel, tone: p.dnsStatus.tone)
-                    leakPill(title: "IPv6", value: p.ipv6_leak ? "泄露" : "已封闭", tone: p.ipv6_leak ? .danger : .safe)
+                    leakPill(title: "IPv6", value: p.ipv6Label, tone: p.ipv6_leak ? .danger : (p.ipv6_rules_verified == true ? .safe : .warn))
                     leakPill(title: "时区", value: p.ip_timezone == nil ? "待确认" : (p.timezone_aligned ? "一致" : "偏移"), tone: p.ip_timezone == nil ? .warn : (p.timezone_aligned ? .safe : .warn))
                 }
 

@@ -177,7 +177,7 @@ impl ShieldConfig {
         let gate_block_telemetry = read_trimmed(&config_dir.join("gate_block_telemetry"))
             .map(|s| !matches!(s.to_ascii_lowercase().as_str(), "0" | "false"))
             .unwrap_or(true);
-        // `aegis` (default) hands Claude OAuth links to Aegis; `clipboard` only copies them.
+        // `aegis` (default) hands Claude OAuth links to Aegis; `clipboard` is the legacy opt-out marker.
         // Legacy v3.8 value `capsule` is treated as `aegis`.
         let oauth_browser_mode = read_trimmed(&config_dir.join("oauth_browser_mode"))
             .map(|s| if s == "clipboard" { s } else { "aegis".to_string() })

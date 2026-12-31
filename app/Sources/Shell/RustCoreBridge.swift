@@ -289,7 +289,11 @@ enum RustCoreBridge {
         }
         let sub = enable ? "enable" : "reset"
         let teamID = GitHubUpdater.currentAppTeamID() ?? ""
-        var argv = ["-", bin, sub, teamID]
+        guard let digest = Bundle.main.object(forInfoDictionaryKey: "ShieldCoreSHA256") as? String,
+              digest.range(of: #"\A[0-9a-f]{64}\z"#, options: .regularExpression) != nil else {
+            return (false, "缺少防火墙助手的完整性记录，请重新安装")
+        }
+        var argv = ["-", bin, sub, teamID, digest]
         if enable, let p = proxyPort, (0...65535).contains(p) {
             argv.append(String(p))
         }
@@ -298,10 +302,11 @@ enum RustCoreBridge {
           set binPath to item 1 of argv
           set subCmd to item 2 of argv
           set teamID to item 3 of argv
-          set helperScript to "set -euo pipefail; STAGE=$(/usr/bin/mktemp -d /var/run/claude-shield-pf.XXXXXXXX); trap '/bin/rm -rf \"$STAGE\"' EXIT; /bin/chmod 700 \"$STAGE\"; /bin/cp -p \"$1\" \"$STAGE/core\"; /usr/sbin/chown root:wheel \"$STAGE/core\"; /bin/chmod 700 \"$STAGE/core\"; TEAM=\"$2\"; if [ -n \"$TEAM\" ]; then /usr/bin/codesign --verify --strict -R \"anchor apple generic and identifier \\\"com.local.claude.shield.core\\\" and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = \\\"$TEAM\\\"\" \"$STAGE/core\" >/dev/null 2>&1; else /usr/bin/codesign --verify --strict \"$STAGE/core\" >/dev/null 2>&1; fi; shift 2; \"$STAGE/core\" pf-guard \"$@\""
-          set cmd to "/bin/bash -c " & quoted form of helperScript & " -- " & quoted form of binPath & " " & quoted form of teamID & " " & quoted form of subCmd
-          if (count of argv) >= 4 then
-            set cmd to cmd & " --port " & quoted form of (item 4 of argv)
+          set expectedDigest to item 4 of argv
+          set helperScript to "set -euo pipefail; STAGE=$(/usr/bin/mktemp -d /var/run/claude-shield-pf.XXXXXXXX); trap '/bin/rm -rf \"$STAGE\"' EXIT; /bin/chmod 700 \"$STAGE\"; /bin/cp -p \"$1\" \"$STAGE/core\"; /usr/sbin/chown root:wheel \"$STAGE/core\"; /bin/chmod 700 \"$STAGE/core\"; ACTUAL=$(/usr/bin/shasum -a 256 \"$STAGE/core\"); [ \"${ACTUAL%% *}\" = \"$3\" ] || exit 2; TEAM=\"$2\"; if [ -n \"$TEAM\" ]; then /usr/bin/codesign --verify --strict -R \"anchor apple generic and identifier \\\"com.local.claude.shield.core\\\" and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = \\\"$TEAM\\\"\" \"$STAGE/core\" >/dev/null 2>&1; else /usr/bin/codesign --verify --strict \"$STAGE/core\" >/dev/null 2>&1; fi; shift 3; \"$STAGE/core\" pf-guard \"$@\""
+          set cmd to "/bin/bash -c " & quoted form of helperScript & " -- " & quoted form of binPath & " " & quoted form of teamID & " " & quoted form of expectedDigest & " " & quoted form of subCmd
+          if (count of argv) >= 5 then
+            set cmd to cmd & " --port " & quoted form of (item 5 of argv)
           end if
           do shell script cmd with administrator privileges
         end run

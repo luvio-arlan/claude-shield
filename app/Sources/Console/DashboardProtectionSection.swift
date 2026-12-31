@@ -14,29 +14,43 @@ extension ShieldViewModel {
         ))
     }
 
-    /// Run the one-tap remediation for the first auto-fixable pending item.
-    /// Returns the action label for the confirm toast, or nil when nothing was started.
-    @discardableResult
-    func runProtectionRepair() -> String? {
-        let pending = ProtectionReadiness.pendingActions(protectionChecklist)
-        for item in pending {
-            switch item.action {
-            case .hideOriginal:
-                hideOriginalAppNow()
-                return "已开始隐藏原版 Claude.app"
-            case .enableFirewall:
-                guard !isTogglingPf else { return nil }
-                togglePfGuard(enable: true)
-                return "正在请求开启系统级防泄露"
-            case .runCheckup:
-                if isAuditing { return nil }
-                runFullCheckup()
-                return "正在重新体检线路与防护项目"
-            case .openBrowser, .openSettings, .openSpaces, .launchClaude, .none:
-                continue
+    func runProtectionRepair() {
+        guard !isRepairingProtection, !isAuditing, !isHidingOriginalApp, !isTogglingPf else { return }
+        let actions = ProtectionReadiness.repairs(protectionChecklist)
+        guard !actions.isEmpty else { showToast("暂无可直接修复的项目"); return }
+        let revision = launchCheckRevision
+        isRepairingProtection = true
+        Task { @MainActor in
+            defer { isRepairingProtection = false }
+            for action in actions {
+                guard revision == launchCheckRevision, !spaceTransitionActive else {
+                    showToast("空间或线路已变更，请重新检查防护项目")
+                    return
+                }
+                switch action {
+                case .hideOriginal:
+                    isHidingOriginalApp = true
+                    _ = await Task.detached(priority: .userInitiated) { RustCoreBridge.hideOriginalApp() }.value
+                    isHidingOriginalApp = false
+                    refresh(force: true)
+                case .enableFirewall:
+                    guard !isTogglingPf, pfStatus?.isVerified != true else { continue }
+                    isTogglingPf = true
+                    let port = snapshot.proxy_port
+                    let result = await Task.detached(priority: .userInitiated) {
+                        RustCoreBridge.togglePfGuardPrivileged(enable: true, proxyPort: port)
+                    }.value
+                    pfStatus = await Task.detached { RustCoreBridge.fetchPfStatus() }.value
+                    isTogglingPf = false
+                    dismissedPfReminder = false
+                    auditDefensesImmediately()
+                    if !result.ok { showToast(result.message) }
+                case .runCheckup:
+                    runFullCheckup()
+                default: break
+                }
             }
         }
-        return nil
     }
 }
 
@@ -97,14 +111,7 @@ struct ProtectionChecklistCard: View {
 
     private var okCount: Int { ProtectionReadiness.score(items) }
     private var pending: [ProtectionCheckItem] { ProtectionReadiness.pendingActions(items) }
-    private var canRepair: Bool {
-        pending.contains { item in
-            switch item.action {
-            case .hideOriginal, .enableFirewall, .runCheckup: return true
-            case .openBrowser, .openSettings, .openSpaces, .launchClaude, .none: return false
-            }
-        }
-    }
+    private var canRepair: Bool { !ProtectionReadiness.repairs(items).isEmpty }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {

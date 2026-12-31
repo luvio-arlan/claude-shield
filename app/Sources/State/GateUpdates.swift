@@ -67,10 +67,11 @@ extension LaunchGuardContext {
     }
 
     var criticalReason: String? {
-        guard let p = purity else { return nil }
+        guard let p = purity else { return "纯净度核验未完成" }
         if let api = p.api_edge, api.reachable && api.ip != currentIP { return "Claude API 出口与当前网页出口不一致" }
         if !p.region_supported { return "当前出口地区不受支持" }
         if p.dns_leak || p.dns_ecs_leak == true { return "DNS 或 ECS 检测发现泄露" }
+        if p.ipv6_route_risk == true { return "存在公网 IPv6 路由，防火墙隔离未核验" }
         if p.ipv6_leak { return "IPv6 检测发现泄露" }
         if p.is_tor || p.is_blacklisted == true { return "当前出口被标记为高风险" }
         if p.purity_score < 60 { return "当前评分低于 60 分" }
@@ -85,19 +86,15 @@ extension LaunchGuardContext {
             guard let date = purityTimestampFormatter.date(from: report.checked_at) else { return false }
             return (0..<14_400).contains(-date.timeIntervalSinceNow)
         }
-        if ignoringWarnings {
-            guard let matching else { return nil }
-            if isFresh(matching) { return matching }
-            // Never let an expired cached report mask newly emerged critical hazards on override launch.
-            guard let fresh = fetch(), fresh.exit_ip == currentIP else { return matching }
-            if matching.dnsStatus == .leaked, !fresh.dnsVerified { return matching }
-            return fresh
-        }
-        if !recheck, let matching, isFresh(matching), matching.apiVerified {
+        if !recheck, !ignoringWarnings, let matching, isFresh(matching), matching.apiVerified {
             return matching
         }
         // A failed refresh cannot erase a known hazard on this exit.
-        guard let fresh = fetch(), fresh.exit_ip == currentIP else { return matching }
+        guard let fresh = fetch(), fresh.exit_ip == currentIP, isFresh(fresh) else {
+            guard let matching, matching.dnsStatus == .leaked || matching.ipv6_leak else { return nil }
+            return matching
+        }
+        if let matching, matching.ipv6_leak, fresh.ipv6_rules_verified != true { return matching }
         if let matching, matching.dnsStatus == .leaked, !fresh.dnsVerified { return matching }
         return fresh
     }

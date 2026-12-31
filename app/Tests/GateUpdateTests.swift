@@ -34,19 +34,19 @@ import Foundation
                                tunIP: tun, edgeIP: edge, gateOK: ok, gateError: ok ? nil : "出口不一致", claudeLoc: region,
                                purity: nil, ipChangedFromLast: false, purityBelowThreshold: warning, threshold: 78)
         }
-        precondition(launch(true).allowsLaunch())
+        precondition(!launch(true).allowsLaunch())
         var blocked = launch(false, tun: "192.0.2.1")
         precondition(blocked.apiSkipped && blocked.routeAnomalyCount == 1)
         precondition(!blocked.allowsLaunch(ignoringWarnings: true))
         let warning = launch(true, warning: true)
-        precondition(!warning.allowsLaunch() && warning.allowsLaunch(ignoringWarnings: true))
+        precondition(!warning.allowsLaunch() && !warning.allowsLaunch(ignoringWarnings: true))
         var auditCalls = 0
         for ignore in [true, false] {
             _ = LaunchGuardContext.launchPurity(currentIP: warning.currentIP, cached: nil, ignoringWarnings: ignore) {
                 auditCalls += 1
                 return nil
             }
-            precondition(auditCalls == (ignore ? 0 : 1), "Only normal checks wait for a missing advisory score")
+            precondition(auditCalls == (ignore ? 1 : 2), "Overrides must also check missing evidence")
         }
         let checked = LaunchCheckRevision(profile: 1, route: 2, expectedIP: warning.currentIP, proxyPort: 7890, profileID: "primary")
         let path = MenuLatency.Route(revision: checked, epoch: 1, ip: warning.currentIP, port: 7890)
@@ -80,7 +80,7 @@ import Foundation
         precondition(!drift.allowsLaunch(ignoringWarnings: true) && drift.canAdoptExit)
         precondition(!launch(false, tun: "无法连通").canAdoptExit && !launch(false, region: "XX").canAdoptExit)
         let basePurityJSON: [String: Any] = [
-            "checked_at": "2026-12-26 00:00:00", "exit_ip": "192.0.2.2", "expected_ip": "192.0.2.2",
+            "checked_at": purityTimestampFormatter.string(from: Date()), "exit_ip": "192.0.2.2", "expected_ip": "192.0.2.2",
             "claude_edge_ip": "192.0.2.2", "tun_ip": "192.0.2.2", "dual_channel_match": true, "claude_edge_match": true,
             "country_code": "US", "country": "United States", "region": "CA", "city": "LA", "isp": "ISP", "asn": "AS1",
             "ip_type": "Residential", "is_residential": true, "is_hosting": false, "is_proxy_or_vpn": false,
@@ -112,6 +112,13 @@ import Foundation
         precondition(retained?.dns_leak == true, "An incomplete check must not clear known DNS leakage")
         let other = try purityWith(["exit_ip": "192.0.2.99"])
         let stale = try purityWith(["checked_at": "2001-01-01 00:00:00", "purity_score": 95])
+        for ignore in [true, false] {
+            precondition(LaunchGuardContext.launchPurity(currentIP: warning.currentIP, cached: stale,
+                ignoringWarnings: ignore, recheck: true) { nil } == nil)
+            precondition(LaunchGuardContext.launchPurity(currentIP: warning.currentIP, cached: nil,
+                ignoringWarnings: ignore, recheck: true) { stale } == nil)
+        }
+        precondition(stale.ipv6Label == "未核验")
         let updated = LaunchGuardContext.launchPurity(currentIP: warning.currentIP, cached: stale,
             ignoringWarnings: false) { knownRisk }
         precondition(updated?.dns_leak == true, "Expired scores must not hide new critical findings")
@@ -141,7 +148,7 @@ import Foundation
         )
         precondition(!gradeB.isCritical && !gradeB.allowsLaunch() && gradeB.allowsLaunch(ignoringWarnings: true))
         for patch in [
-            ["dns_leak": true], ["dns_ecs_leak": true], ["ipv6_leak": true], ["is_tor": true],
+            ["dns_leak": true], ["dns_ecs_leak": true], ["ipv6_leak": true], ["ipv6_route_risk": true], ["is_tor": true],
             ["is_blacklisted": true], ["region_supported": false], ["purity_score": 59]
         ] as [[String: Any]] {
             let crit = LaunchGuardContext(
@@ -179,7 +186,11 @@ import Foundation
                        firewall(installed: true, active: true, verified: false, count: 20),
                        firewall(installed: true, active: true, verified: true, count: 0)] {
             precondition(broken.needsReactivation && !broken.isVerified)
-            precondition(TelemetrySnapshot.initial.defenseScore(pf: broken) + 1 == TelemetrySnapshot.initial.defenseScore(pf: on))
+            func score(_ pf: PfGuardStatusModel) -> Int {
+                ProtectionReadiness.score(ProtectionReadiness.build(.init(snapshot: .initial, pf: pf, aegis: nil,
+                    systemURLRouterActive: false, firewallBusy: false, hideOriginalBusy: false)))
+            }
+            precondition(score(broken) + 1 == score(on))
         }
         let encoded = try JSONEncoder().encode(TelemetrySnapshot.initial)
         var fixture = try JSONSerialization.jsonObject(with: encoded) as! [String: Any]
@@ -281,7 +292,7 @@ import Foundation
             precondition(changed.signalsRouteChange(after: current) && !changed.signalsRouteChange(after: changed))
             precondition(changed.signalsRouteChange(after: current, adopting: true) == (reason != "binding_changed"))
         }
-        // Protection readiness must stay in lockstep with defenseScore(pf:).
+        // One checklist drives both score and actions.
         let readySnapRaw: [String: Any] = [
             "expected_ip": "192.0.2.1", "proxy_port": 7897, "target_tz": "America/Los_Angeles",
             "region_short": "LA", "region_full": "Los Angeles",
@@ -303,8 +314,11 @@ import Foundation
                                                     systemURLRouterActive: true, firewallBusy: false, hideOriginalBusy: false)
         let readyItems = ProtectionReadiness.build(readyInput)
         precondition(readyItems.count == TelemetrySnapshot.defenseCount)
-        precondition(ProtectionReadiness.score(readyItems) == readySnap.defenseScore(pf: on))
+        precondition(ProtectionReadiness.score(readyItems) == 9)
         precondition(ProtectionReadiness.pendingActions(readyItems).isEmpty)
+        let missingRouter = ProtectionReadiness.build(.init(snapshot: readySnap, pf: on, aegis: nil,
+            systemURLRouterActive: false, firewallBusy: false, hideOriginalBusy: false))
+        precondition(ProtectionReadiness.score(missingRouter) == 8)
         let degradedSnap = readySnap.replacingDefenses(LocalDefenseModel(
             oauth_locked: false, original_hidden: false, original_app_exposed: true, hide_original_enabled: true,
             sandbox_enabled: false, telemetry_disabled: false, desktop_pid: nil, desktop_pids: [],
@@ -316,7 +330,10 @@ import Foundation
         let degraded = ProtectionReadiness.build(ProtectionReadiness.Input(
             snapshot: degradedSnap, pf: off, aegis: nil,
             systemURLRouterActive: false, firewallBusy: false, hideOriginalBusy: false))
-        precondition(ProtectionReadiness.score(degraded) == degradedSnap.defenseScore(pf: off))
+        precondition(ProtectionReadiness.score(degraded) == 2)
+        let repairItems = degraded + ProtectionReadiness.build(.init(snapshot: .initial, pf: off,
+            aegis: nil, systemURLRouterActive: false, firewallBusy: false, hideOriginalBusy: false))
+        precondition(ProtectionReadiness.repairs(repairItems) == [.hideOriginal, .enableFirewall, .runCheckup])
         precondition(ProtectionReadiness.pendingActions(degraded).count == degraded.count - ProtectionReadiness.score(degraded))
         precondition(ProtectionReadiness.headline(degraded).contains("可以补强"))
         precondition(ProtectionReadiness.headline(readyItems).contains("全部 9 项"))

@@ -48,7 +48,7 @@ enum DiagnosticsSummary {
         if let p = input.purity {
             lines.append("评分：\(p.purity_score)（\(p.grade)）")
             lines.append("DNS：\(p.dnsStatus.dashboardLabel)")
-            lines.append("IPv6 隔离：\(p.ipv6_leak ? "检测到泄露" : "已封闭")")
+            lines.append("IPv6 隔离：\(p.ipv6Label)")
             lines.append("时区对齐：\(p.ip_timezone == nil ? "待确认" : (p.timezone_aligned ? "一致" : "存在偏移"))")
         } else {
             lines.append("评分：\(dataUnavailable)")

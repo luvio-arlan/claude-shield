@@ -51,6 +51,7 @@ extension ShieldViewModel {
         case .downloading, .installing:
             return "点击查看实时更新进度"
         case .available(let info):
+            if info.zipDownloadURL == nil { return "在发布页核验并下载更新" }
             return "点击下载并安全升级至 \(info.tagName)"
         default:
             if let rel = formattedLastUpdateCheck {
@@ -165,6 +166,11 @@ extension ShieldViewModel {
 
     func performUpdate(_ info: AppUpdateInfo) {
         guard !updatePhase.isBusy else { return }
+        guard GitHubUpdater.currentAppTeamID() != nil else {
+            showToast("当前版本没有开发者签名，请在发布页手动核验并安装")
+            openReleasePage(info.htmlURL)
+            return
+        }
         updateScheduler.upToDateResetTask?.cancel()
         updateScheduler.activeUpdateTask?.cancel()
         updateScheduler.lastAttemptedUpdate = info

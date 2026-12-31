@@ -64,9 +64,10 @@ pub fn evaluate(expected_team: Option<&str>, strict_verify_ok: bool, info: &Sign
                 Verdict::Trusted
             }
         }
-        None if strict_verify_ok && info.developer_id && !info.adhoc => Verdict::Trusted,
+        None if !strict_verify_ok => Verdict::Reject("系统防火墙助手完整性校验失败".into()),
+        None if info.developer_id && !info.adhoc => Verdict::Trusted,
         None => Verdict::AdhocWarn(
-            "本地构建（ad-hoc 签名）：未强制校验系统防火墙助手签名，仅依赖 root 只读权限保护".to_string(),
+            "本地构建（ad-hoc 签名）：助手完整性已验证，无法确认开发者身份".to_string(),
         ),
     }
 }
@@ -145,10 +146,10 @@ mod tests {
     }
 
     #[test]
-    fn adhoc_build_only_warns() {
+    fn adhoc_build_requires_integrity() {
         let adhoc = parse_codesign_details(ADHOC);
         assert!(matches!(evaluate(None, true, &adhoc), Verdict::AdhocWarn(_)));
-        assert!(matches!(evaluate(None, false, &SignInfo::default()), Verdict::AdhocWarn(_)));
+        assert!(matches!(evaluate(None, false, &SignInfo::default()), Verdict::Reject(_)));
         assert_eq!(evaluate(None, true, &parse_codesign_details(DEV_ID)), Verdict::Trusted);
     }
 }

@@ -92,6 +92,12 @@ struct AegisStrings {
             store.flushSaveSync()
             precondition(store.searchEngine == .bing && store.bookmarks.first?.title == "saved")
         }
+        let previous = store.history
+        for raw in ["https://example.com/oauth", "https://example.com/?code=secret",
+                    "https://example.com/#access_token=x", "http://localhost:8000/callback"] {
+            store.recordVisit(url: URL(string: raw)!, title: "secret")
+        }
+        precondition(store.history == previous)
         print("Aegis store load, early edits, failed read protection and retry passed")
     }
 

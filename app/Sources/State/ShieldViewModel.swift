@@ -41,7 +41,7 @@ final class ShieldViewModel: ObservableObject {
     }
     var pfRevision: UInt64 = 0
     var defenseProgress: String {
-        "\(snapshot.defenseScore(pf: pfStatus))/\(TelemetrySnapshot.defenseCount)"
+        "\(ProtectionReadiness.score(protectionChecklist))/\(TelemetrySnapshot.defenseCount)"
     }
     @Published var aegisStatus: AegisStatusModel?
     @Published var profileStore: ProfileStoreModel? {
@@ -64,6 +64,7 @@ final class ShieldViewModel: ObservableObject {
     @Published var isCheckingLaunch: Bool = false
     @Published var isOpeningAegis: Bool = false
     @Published var isCheckingProxyMode: Bool = false
+    @Published var isRepairingProtection = false
     @Published var isTogglingPf: Bool = false
     @Published var isMutatingProfile: Bool = false
     @Published var networkPhase: NetworkTransitionPhase = .steady
@@ -76,7 +77,7 @@ final class ShieldViewModel: ObservableObject {
     /// True only when both CLI OAuth shim and macOS default http(s) routing (when Aegis takeover is ON) are live.
     var isDesktopLoginTakeoverVerified: Bool {
         guard snapshot.defenses.oauth_locked else { return false }
-        return (aegisStatus?.oauth_takeover ?? true) ? isSystemURLRouterActive : true
+        return (aegisStatus?.oauth_takeover ?? true) && isSystemURLRouterActive
     }
     /// True while a 身份空间 is being entered or its exit measured: the gate is paused on purpose,
     /// so breach handling and toasts stay quiet (SpaceTransition shows the one progress view).

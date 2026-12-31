@@ -779,7 +779,7 @@ extension ShieldViewModel {
                 }
                 if let updated { self.applyAegisStatus(updated) }
                 if !enabled {
-                    self.showToast("Claude 登录链接将只复制到剪贴板，已恢复默认浏览器")
+                    self.showToast("已恢复默认浏览器，CLI 登录拦截不再复制链接")
                 } else if self.isSystemURLRouterActive {
                     self.showToast("Claude 登录与授权将自动在 Aegis 中打开")
                 }

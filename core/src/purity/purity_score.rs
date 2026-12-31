@@ -181,6 +181,8 @@ pub(crate) struct PuritySignals<'a> {
     pub dns_tun: &'a DnsProbeInfo,
     pub dns_leak: bool,
     pub dns_ecs_leak: bool,
+    pub ipv6_rules_verified: bool,
+    pub ipv6_route_risk: bool,
     pub ipv6_leak: bool,
     pub ipv6_exposed_ip: Option<&'a str>,
     pub scamalytics_score: Option<u64>,
@@ -462,11 +464,18 @@ pub(crate) fn evaluate_purity_score(s: &PuritySignals<'_>) -> (u8, String, Strin
             ),
             penalty: -25,
         });
+    } else if s.ipv6_route_risk {
+        score -= 25;
+        factors.push(RiskFactor {
+            severity: "critical".into(), title: "存在未核验的公网 IPv6 路由".into(),
+            detail: "本机存在公网 IPv6 路径，尚未核验防火墙隔离。未发送测试流量。".into(),
+            penalty: -25,
+        });
     } else {
         factors.push(RiskFactor {
-            severity: "good".to_string(),
-            title: "没有 IPv6 泄露".to_string(),
-            detail: "没有发现能绕过代理直连的 IPv6 出口".to_string(),
+            severity: if s.ipv6_rules_verified { "good" } else { "warn" }.to_string(),
+            title: if s.ipv6_rules_verified { "IPv6 规则已核验" } else { "IPv6 隔离未核验" }.to_string(),
+            detail: "仅检查本机防火墙规则，不主动发送 IPv6 测试流量".to_string(),
             penalty: 0,
         });
     }

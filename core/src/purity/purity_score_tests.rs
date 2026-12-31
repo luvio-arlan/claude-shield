@@ -43,6 +43,8 @@ fn base_signals<'a>(dns: &'a DnsProbeInfo) -> PuritySignals<'a> {
         dns_tun: dns,
         dns_leak: false,
         dns_ecs_leak: false,
+        ipv6_rules_verified: false,
+        ipv6_route_risk: false,
         ipv6_leak: false,
         ipv6_exposed_ip: None,
         scamalytics_score: Some(8),
@@ -95,6 +97,11 @@ fn purity_scoring_grades_s_a_b_c_f_deterministically() {
     assert_eq!(s_grade, "S");
     assert_eq!(s_score, 100);
     assert!(s_factors.iter().all(|f| !(f.severity == "good" && f.penalty < 0)));
+
+    assert!(s_factors.iter().any(|f| f.title == "IPv6 隔离未核验" && f.severity == "warn"));
+    let mut route = base_signals(&dns);
+    route.ipv6_route_risk = true;
+    assert!(evaluate_purity_score(&route).3.iter().any(|f| f.title.contains("公网 IPv6") && f.severity == "critical"));
 
     let mut hosting = base_signals(&dns);
     hosting.is_hosting = true;

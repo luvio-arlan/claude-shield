@@ -75,7 +75,7 @@
 ```bash
 claude-shield profile              # 查看身份空间
 claude-shield detect               # 检查上游端口与出口
-claude-shield purity               # 检查出口质量、DNS 和 IPv6
+claude-shield purity               # 检查出口质量、DNS 和 IPv6 防火墙规则
 claude-shield pf-guard status      # 查看系统级防护
 claude-shield usage-guard          # 查看本机进程与调用频次
 ```
@@ -86,9 +86,27 @@ claude-shield usage-guard          # 查看本机进程与调用频次
 
 Claude Shield 只做一件事，保护本机网络与运行环境。
 
+- macOS 核心对 VPN 通道及系统服务核验使用隧道内的 Cloudflare DNS over HTTPS。解析服务可见查询的域名。隧道或解析不可用时不会回退到系统 DNS。使用自定义 DNS、Fake-IP 或分流的网络可能无法通过核验。
+- IP 体检会经配置的代理或 VPN 向第三方地理位置和信誉服务查询出口地址。系统 IPv4 对照探测仍会访问 Cloudflare 的 IP 地址，服务可见该路径的公网地址。IPv6 仅核对本地路由和规则，不发送公网 IPv6 测试请求。
+- 更新后如提示防火墙助手版本不一致，请在「系统级防泄露」中重新激活并确认 macOS 管理员提示。临时签名版仅引导到发布页下载，请按[下载核验](#下载核验)检查来源。
 - 默认闸门地址为 `127.0.0.1:17897`，只控制经它转发的连接。核验结果无法覆盖所有按进程分流的流量、自定义 API 地址或系统 DNS 请求。
 - 系统级防护使用 macOS 的 pf，需单独授权。若提示「出口正常，防火墙待验证」，请先评估 DNS、IPv6 和 UDP 限制对其他应用的影响，再决定是否在设置中开启「系统级防泄露」。
 - 付款卡、手机号、账号资料、服务可用性及平台处理结果均超出工具范围。使用者须遵守所在地法律、服务条款和使用政策。
+
+## 下载核验
+
+从 v13.0.1 起，发布任务为两个安装包和校验清单生成 GitHub 构建来源证明。安装前可在下载目录使用 GitHub CLI 核验，按实际下载的版本设置 TAG。
+
+```bash
+TAG=v13.0.1
+for FILE in "Claude-Shield-$TAG-macOS-arm64.dmg" "Claude-Shield-$TAG-macOS-arm64.zip" SHA256SUMS.txt; do
+  gh attestation verify "$FILE" --repo luvio-arlan/claude-shield \
+    --source-ref "refs/tags/$TAG" \
+    --signer-workflow luvio-arlan/claude-shield/.github/workflows/release.yml || exit 1
+done
+```
+
+来源证明绑定 GitHub 仓库、工作流与产物，不代替 Apple 签名或公证。临时签名版会打开发布页供手动下载。只有能识别当前签名团队时，应用才允许安装相同团队签名的更新。安装后如防火墙助手不同步，需在应用中重新激活并授权。
 
 ## 项目资料
 

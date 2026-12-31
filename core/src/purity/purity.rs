@@ -1,7 +1,7 @@
 use crate::config::ShieldConfig;
 use crate::probe::{
-    build_system_v4_client, build_direct_v6_client, probe_primary_claude_trace, build_proxy_client, is_valid_ip_str,
-    parse_cf_trace, probe_trace_channel,
+    build_system_v4_client, probe_primary_claude_trace, build_proxy_client,
+    probe_trace_channel,
 };
 use crate::geo_vote::{fetch_ipinfo_with_fallback, fetch_json_with_breaker};
 use crate::purity_intel::{
@@ -84,6 +84,10 @@ pub struct PurityReport {
     pub dns_leak: bool,
     #[serde(default)]
     pub dns_ecs_leak: bool,
+    #[serde(default)]
+    pub ipv6_rules_verified: bool,
+    #[serde(default)]
+    pub ipv6_route_risk: bool,
     pub ipv6_leak: bool,
     pub ipv6_exposed_ip: Option<String>,
     pub purity_score: u8,
@@ -108,14 +112,12 @@ pub(crate) async fn fetch_phase2_intel(pc: &Client, ip: &str) -> CachedPhase2Int
         return cached;
     }
     let proxycheck_url = format!("https://proxycheck.io/v2/{}?vpn=1&asn=1&risk=1", ip);
-    let ipapi_url = format!("http://ip-api.com/json/{}?fields=status,country,countryCode,regionName,city,timezone,isp,org,as,asname,mobile,proxy,hosting,query", ip);
     let ipwho_url = format!("https://ipwho.is/{}", ip);
     let ipapi_is_url = format!("https://api.ipapi.is/?q={}", ip);
     let ipquery_url = format!("https://api.ipquery.io/{}", ip);
-    let (scamalytics, proxycheck, ipapi, ipinfo, ipwho, ipapi_is, ipquery) = tokio::join!(
+    let (scamalytics, proxycheck, ipinfo, ipwho, ipapi_is, ipquery) = tokio::join!(
         fetch_scamalytics(pc, ip),
         fetch_json_with_breaker(pc, &proxycheck_url, Some("proxycheck")),
-        fetch_json_with_breaker(pc, &ipapi_url, Some("ipapi")),
         fetch_ipinfo_with_fallback(pc, ip),
         fetch_json_with_breaker(pc, &ipwho_url, Some("ipwho")),
         fetch_json_with_breaker(pc, &ipapi_is_url, Some("ipapi_is")),
@@ -124,7 +126,7 @@ pub(crate) async fn fetch_phase2_intel(pc: &Client, ip: &str) -> CachedPhase2Int
     let fresh = CachedPhase2Intel {
         scamalytics,
         proxycheck,
-        ipapi,
+        ipapi: None,
         ipinfo,
         ipwho,
         ipapi_is,
@@ -143,79 +145,17 @@ pub(crate) async fn fetch_json(client: &Client, url: &str) -> Option<Value> {
     fetch_json_with_breaker(client, url, None).await
 }
 
-async fn probe_ipv6_cf(client: &Client) -> Option<String> {
-    let resp = client
-        .get("https://[2606:4700:4700::1111]/cdn-cgi/trace")
-        .send()
-        .await
-        .ok()?;
-    if !resp.status().is_success() {
-        return None;
-    }
-    let body = crate::probe::read_bounded_text(resp, crate::probe::MAX_TRACE_BODY_BYTES).await?;
-    let trace = parse_cf_trace(&body);
-    if trace.ip.contains(':') && is_valid_ip_str(&trace.ip) {
-        Some(trace.ip)
-    } else {
-        None
-    }
+// UDP connect selects a local source without sending any data. A selected
+// source is a risk indicator, never proof of a successful remote connection.
+#[cfg(target_os = "macos")]
+fn has_public_v6_route() -> bool {
+    let Ok(socket) = std::net::UdpSocket::bind((std::net::Ipv6Addr::UNSPECIFIED, 0)) else { return false };
+    socket.connect("[2606:4700:4700::1111]:443").is_ok()
+        && socket.local_addr().is_ok_and(|addr| crate::fs_atomic::is_public_global_ip(addr.ip()))
 }
 
-async fn probe_ipv6_ipify(client: &Client) -> Option<String> {
-    let resp = client.get("https://api6.ipify.org").send().await.ok()?;
-    if !resp.status().is_success() {
-        return None;
-    }
-    let ip = crate::probe::read_bounded_text(resp, crate::probe::MAX_TRACE_BODY_BYTES).await?.trim().to_string();
-    if ip.contains(':') && is_valid_ip_str(&ip) {
-        Some(ip)
-    } else {
-        None
-    }
-}
-
-async fn probe_ipv6_with_client(client: &Client) -> Option<String> {
-    let (cf_ip, ipify_ip) = tokio::join!(probe_ipv6_cf(client), probe_ipv6_ipify(client));
-    cf_ip.or(ipify_ip)
-}
-
-async fn probe_ipv6_leak(vpn: bool) -> (bool, Option<String>) {
-    // Always test the system default IPv6 path (physical NIC / en0): an IPv4-only utun can hide an active ISP IPv6 leak.
-    let direct_fut = async {
-        match build_direct_v6_client(2) {
-            Ok(c) => probe_ipv6_with_client(&c).await,
-            Err(_) => None,
-        }
-    };
-    if !vpn {
-        return match direct_fut.await {
-            Some(ip) => (true, Some(ip)),
-            None => (false, None),
-        };
-    }
-    let utun_fut = async {
-        let Ok(name) = crate::vpn::interface() else { return None };
-        #[cfg(target_os = "macos")]
-        let builder = Client::builder().no_proxy().interface(&name);
-        #[cfg(not(target_os = "macos"))]
-        let builder = { let _ = name; Client::builder().no_proxy() };
-        let Ok(c) = builder
-            .local_address(std::net::IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED))
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(std::time::Duration::from_secs(2))
-            .build()
-        else { return None };
-        probe_ipv6_with_client(&c).await
-    };
-    let (direct_ip, utun_ip) = tokio::join!(direct_fut, utun_fut);
-    match direct_ip.or(utun_ip) {
-        Some(ip) => (true, Some(ip)),
-        None => (false, None),
-    }
-}
-
-/// 6-source Threat Intelligence & Environment Leak Audit:
-/// Scamalytics + ProxyCheck + IPQuery + IPPure + IPinfo + IP-API + EDNS/ECS + IPv6 + 3-point exit.
+/// Never send a direct IPv6 test packet. Only local verified PF rules
+/// provide evidence of isolation. Legacy reports without this field are unknown.
 pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
     let checked_at = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
 
@@ -231,15 +171,24 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
         Err(_) => return fallback_error_report(cfg, checked_at),
     };
 
-    // Streaming parallel pipeline: launch TUN/IPPure/EDNS/IPv6 immediately, then kick off
+    // Streaming parallel pipeline: launch TUN/IPPure/EDNS immediately, then kick off
     // Phase 2 intel as soon as `claude_trace` resolves (~250ms) with 15-min IP SWR cache.
-    let (pc_bg, pc_edns, dc_bg1, dc_bg2) = (pc.clone(), pc.clone(), dc.clone(), dc.clone());
+    let (pc_bg, pc_edns, dc_bg1) = (pc.clone(), pc.clone(), dc.clone());
+    // The IP-literal system canary must remain independent. DNS diagnostics
+    // must never send a hostname over an unbound socket.
+    let tunnel_dns = crate::vpn::client(0).ok().and_then(|builder| builder
+        .timeout(std::time::Duration::from_secs(8)).build().ok());
+    let dns_client = tunnel_dns.clone();
     let mut tun_fut = Some(tokio::spawn(async move { probe_trace_channel(&dc_bg1, "https://1.1.1.1/cdn-cgi/trace", false).await }));
     let mut ippure_fut = Some(tokio::spawn(async move { fetch_json_with_breaker(&pc_bg, "https://my.ippure.com/v1/info", Some("ippure")).await }));
     let edns_started_at = std::time::Instant::now();
     let edns_proxy_fut = tokio::spawn(async move { probe_edns(&pc_edns, 0).await });
-    let edns_tun_fut = tokio::spawn(async move { probe_edns(&dc_bg2, 120).await });
-    let ipv6_fut = tokio::spawn(probe_ipv6_leak(cfg.proxy_port == 0));
+    let edns_tun_fut = tokio::spawn(async move {
+        match dns_client {
+            Some(client) => probe_edns(&client, 120).await,
+            None => (DnsProbeInfo { ip: None, geo: None, leaked: false }, false),
+        }
+    });
 
     let mut claude_trace = probe_primary_claude_trace(&pc).await;
     let mut tun_trace_opt: Option<crate::probe::ChannelProbe> = None;
@@ -256,7 +205,7 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
             }
             edns_proxy_fut.abort();
             edns_tun_fut.abort();
-            ipv6_fut.abort();
+
             return fallback_error_report(cfg, checked_at);
         }
         tun_trace_opt = Some(tun_probe);
@@ -273,25 +222,9 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
 
     // Strictly Claude-aligned exit IP: never fall back to `my.ippure.com`, whose traffic exits
     // the transit VPS on split-egress residential nodes and causes false datacenter/drift alerts.
-    // Only use `tun_trace` as fallback when operating in VPN mode or when TUN already confirmed
-    // a supported overseas exit (avoiding direct physical-NIC leaks from non-VPN utun interfaces).
+    // Do not disclose a fallback system address to reputation providers.
     let has_tun = !crate::gate_net_watch::snapshot_utun_ipv4().is_empty();
-    let tun_safe_fallback = has_tun
-        && tun_trace_opt.as_ref().is_some_and(|t| {
-            t.reachable
-                && (cfg.proxy_port == 0
-                    || t.loc.as_deref().is_some_and(is_region_supported))
-        });
-    let exit_ip_ref = if claude_trace.reachable {
-        claude_trace.ip.as_str()
-    } else if tun_safe_fallback {
-        tun_trace_opt
-            .as_ref()
-            .map(|t| t.ip.as_str())
-            .unwrap_or("无法连通")
-    } else {
-        "无法连通"
-    };
+    let exit_ip_ref = if claude_trace.reachable { claude_trace.ip.as_str() } else { "无法连通" };
     if exit_ip_ref == "无法连通" {
         if let Some(h) = tun_fut.take() {
             h.abort();
@@ -301,15 +234,14 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
         }
         edns_proxy_fut.abort();
         edns_tun_fut.abort();
-        ipv6_fut.abort();
+
         return fallback_error_report(cfg, checked_at);
     }
     let exit_ip = exit_ip_ref.to_owned();
 
-    let phase2_client = if claude_trace.reachable { &pc } else { &dc };
-    let phase2 = fetch_phase2_intel(phase2_client, &exit_ip).await;
+    let phase2 = fetch_phase2_intel(&pc, &exit_ip).await;
 
-    let (tun_res, raw_ippure, edns_p_res, edns_t_res, ipv6_res) = tokio::join!(
+    let (tun_res, raw_ippure, edns_p_res, edns_t_res) = tokio::join!(
         async {
             if let Some(t) = tun_trace_opt {
                 t
@@ -326,15 +258,22 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
             }
         },
         edns_proxy_fut,
-        edns_tun_fut,
-        ipv6_fut
+        edns_tun_fut
     );
     let mut tun_trace = tun_res;
     let ippure_split_egress = raw_ippure.as_ref().is_some_and(|v| !ippure_matches_exit(v, &exit_ip));
     let mut ippure_val = filter_ippure_for_exit(raw_ippure, &exit_ip);
     let (mut dns_proxy, mut ecs_proxy_leak) = edns_p_res.unwrap_or((DnsProbeInfo { ip: None, geo: None, leaked: false }, false));
     let (mut dns_tun, mut ecs_tun_leak) = edns_t_res.unwrap_or((DnsProbeInfo { ip: None, geo: None, leaked: false }, false));
-    let (ipv6_leak, ipv6_exposed_ip) = ipv6_res.unwrap_or((false, None));
+    let (ipv6_leak, ipv6_exposed_ip): (bool, Option<String>) = (false, None);
+    #[cfg(target_os = "macos")]
+    let ipv6_rules_verified = crate::pf_guard::is_pf_kernel_verified();
+    #[cfg(not(target_os = "macos"))]
+    let ipv6_rules_verified = false;
+    #[cfg(target_os = "macos")]
+    let ipv6_route_risk = !ipv6_rules_verified && has_public_v6_route();
+    #[cfg(not(target_os = "macos"))]
+    let ipv6_route_risk = false;
 
     // Half-awake / route-handoff recovery: when proxy succeeded (`exit_ip` valid) but any
     // parallel leg (TUN, Cloudflare colo metadata, EDNS, IPPure) failed early at t=0, perform one
@@ -348,7 +287,7 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
         let retry_tun_needed = !tun_trace.reachable;
         let retry_claude_needed = !claude_colo_ok;
         let retry_dns_p_needed = !edns_budget_exhausted && !dns_proxy.leaked && dns_proxy.geo.as_deref().map(|s| s.trim().is_empty()).unwrap_or(true);
-        let retry_dns_t_needed = !edns_budget_exhausted && !dns_tun.leaked && dns_tun.geo.as_deref().map(|s| s.trim().is_empty()).unwrap_or(true);
+        let retry_dns_t_needed = tunnel_dns.is_some() && !edns_budget_exhausted && !dns_tun.leaked && dns_tun.geo.as_deref().map(|s| s.trim().is_empty()).unwrap_or(true);
         let retry_ippure_needed = ippure_missing_for_retry && !is_provider_circuit_open("ippure");
         if retry_tun_needed || retry_claude_needed || retry_dns_p_needed || retry_dns_t_needed || retry_ippure_needed {
         tokio::time::sleep(std::time::Duration::from_millis(800)).await;
@@ -358,7 +297,7 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
             async { if retry_tun_needed { Some(probe_trace_channel(&dc_retry, "https://1.1.1.1/cdn-cgi/trace", false).await) } else { None } },
             async { if retry_claude_needed { Some(probe_primary_claude_trace(&pc).await) } else { None } },
             async { if retry_dns_p_needed { Some(probe_edns(&pc, 0).await) } else { None } },
-            async { if retry_dns_t_needed { Some(probe_edns(&dc_retry, 100).await) } else { None } },
+            async { if retry_dns_t_needed { Some(probe_edns(tunnel_dns.as_ref()?, 100).await) } else { None } },
             async { if retry_ippure_needed { fetch_json_with_breaker(&pc, "https://my.ippure.com/v1/info", Some("ippure")).await } else { None } }
         );
         if let Some(t) = r_tun.filter(|t| t.reachable) {
@@ -491,6 +430,8 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
         dns_tun: &dns_tun,
         dns_leak,
         dns_ecs_leak,
+        ipv6_rules_verified,
+        ipv6_route_risk,
         ipv6_leak,
         ipv6_exposed_ip: ipv6_exposed_ip.as_deref(),
         scamalytics_score,
@@ -546,6 +487,8 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
         dns_tun,
         dns_leak,
         dns_ecs_leak,
+        ipv6_rules_verified,
+        ipv6_route_risk,
         ipv6_leak,
         ipv6_exposed_ip,
         purity_score: final_score,
@@ -618,6 +561,8 @@ pub(crate) fn fallback_error_report(cfg: &ShieldConfig, checked_at: String) -> P
         dns_tun: DnsProbeInfo { ip: None, geo: None, leaked: false },
         dns_leak: false,
         dns_ecs_leak: false,
+        ipv6_rules_verified: false,
+        ipv6_route_risk: false,
         ipv6_leak: false,
         ipv6_exposed_ip: None,
         purity_score: 0,

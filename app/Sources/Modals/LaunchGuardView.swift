@@ -524,7 +524,7 @@ struct LaunchGuardView: View {
         }()
         let ipv6Info: (value: String, tone: ShieldTone) = p.ipv6_leak
             ? ("存在泄露", .danger)
-            : ("已封闭", .good)
+            : (p.ipv6Label, p.ipv6_rules_verified == true ? .good : .warn)
         let tzInfo: (value: String, tone: ShieldTone) = {
             guard p.ip_timezone != nil else { return ("待确认", .warn) }
             return p.timezone_aligned ? ("已对齐", .good) : ("存在偏移", .warn)

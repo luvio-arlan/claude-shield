@@ -304,9 +304,9 @@ pub(crate) fn ensure_shell_path_block(rc_path: &Path) -> Option<String> {
     let oauth_script = OAUTH_INTERCEPTOR_SCRIPT;
     if write_executable(&guard_bin.join("open"), oauth_script).is_ok() {
         actions.push(if clean_oauth_mode == "aegis" {
-            "已部署 Claude 登录接管（授权页自动在 Aegis 中打开，剪贴板同步备份）".to_string()
+            "已部署 Claude 登录接管（授权页自动在 Aegis 中打开，不复制链接）".to_string()
         } else {
-            "已部署 Claude 登录拦截（授权链接仅复制到剪贴板）".to_string()
+            "已部署 Claude 登录拦截（未启用接管时不复制授权链接）".to_string()
         });
     }
 

@@ -249,6 +249,14 @@ assemble_shield_bundle() {
   sign_shield_bundle "${app_dir}"
 }
 
+# Seal the exact privileged payload in the outer bundle after signing the CLI.
+stamp_core_digest() {
+  local digest
+  digest="$(/usr/bin/shasum -a 256 "$1/Contents/MacOS/claude-shield-core" | /usr/bin/awk '{print $1}')"
+  [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || return 1
+  /usr/bin/plutil -replace ShieldCoreSHA256 -string "$digest" "$1/Contents/Info.plist"
+}
+
 # sign_shield_bundle <Claude Shield.app>
 # No SHIELD_SIGN_IDENTITY  → ad-hoc `--sign -` (local dev + CI, unchanged behaviour).
 # SHIELD_SIGN_IDENTITY set → Developer ID, inside-out (never --deep): embedded Aegis.app, then the
@@ -257,6 +265,9 @@ sign_shield_bundle() {
   local app_dir="$1" identity="${SHIELD_SIGN_IDENTITY:-}"
   if [[ -z "${identity}" ]]; then
     codesign --force --deep --sign - "${app_dir}" >/dev/null
+    stamp_core_digest "${app_dir}"
+    codesign --force --sign - "${app_dir}" >/dev/null
+    codesign --verify --deep --strict "${app_dir}"
     return 0
   fi
   local opts=(--force --options runtime --timestamp --sign "${identity}")
@@ -264,6 +275,7 @@ sign_shield_bundle() {
     "${app_dir}/Contents/Helpers/Aegis.app"
   codesign "${opts[@]}" --identifier com.local.claude.shield.core \
     "${app_dir}/Contents/MacOS/claude-shield-core"
+  stamp_core_digest "${app_dir}"
   codesign "${opts[@]}" --entitlements "${TOOLCHAIN_ROOT}/app/Shield.entitlements" "${app_dir}"
   codesign --verify --strict --deep --verbose=2 "${app_dir}"
 }

@@ -145,20 +145,6 @@ struct TelemetrySnapshot: Codable, Sendable, Equatable {
     var anyClaudeRunning: Bool { desktopRunning || hasActiveCLI }
 
     static let defenseCount = 9
-    func defenseScore(pf: PfGuardStatusModel?) -> Int {
-        var s = 0
-        if proxyOK && edgeOK && apiOK && claude_edge.regionCode != nil && !regionBanned { s += 1 }
-        if tunOK && tun.regionCode != nil && !regionBanned { s += 1 }
-        if defenses.oauth_locked { s += 1 }
-        if defenses.original_hidden { s += 1 }
-        if defenses.sandbox_enabled && defenses.telemetry_disabled { s += 1 }
-        if !desktopUnprotected && !hasUnprotectedCLI && (defenses.cli_ready || desktopRunning) { s += 1 }
-        if defenses.login_item_enabled { s += 1 }
-        if defenses.daily_patrol_enabled { s += 1 }
-        if pf?.isVerified == true { s += 1 }
-        return s
-    }
-
     func replacingDefenses(_ newDefenses: LocalDefenseModel) -> TelemetrySnapshot {
         TelemetrySnapshot(
             expected_ip: expected_ip,
@@ -250,6 +236,13 @@ struct PurityReport: Codable, Sendable {
     let dns_tun: DnsProbeModel
     let dns_leak: Bool
     let dns_ecs_leak: Bool?
+    let ipv6_rules_verified: Bool?
+    let ipv6_route_risk: Bool?
+    var ipv6Label: String {
+        if ipv6_leak { return "检测到泄露" }
+        if ipv6_route_risk == true { return "公网路由待核验" }
+        return ipv6_rules_verified == true ? "规则已核验" : "未核验"
+    }
     let ipv6_leak: Bool
     let ipv6_exposed_ip: String?
     let purity_score: Int
@@ -414,6 +407,7 @@ struct LaunchGuardContext: Sendable {
     }
 
     var badgeText: String {
+        if gateOK && purity == nil { return "纯净度未完成校验" }
         if gateOK && isCritical { return "发现高危项" }
         if !gateOK { return "出口通道异常" }
         if ipChangedFromLast && purityBelowThreshold { return purity == nil ? "IP 变更 · 未检纯净度" : "IP 变更 · 低纯净度" }

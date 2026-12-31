@@ -187,6 +187,9 @@ pub fn network_alerts(purity: &PurityReport, expected_ip: &str) -> Vec<String> {
     } else if !purity.dns_verified() {
         alerts.push("DNS 泄露检测没有完成，结果暂时无法确认".to_string());
     }
+    if purity.ipv6_route_risk {
+        alerts.push("存在公网 IPv6 路由，防火墙隔离未核验".into());
+    }
     if purity.ipv6_leak {
         alerts.push(format!(
             "检测到原生 IPv6 泄露（{}）",

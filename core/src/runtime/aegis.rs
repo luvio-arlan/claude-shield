@@ -433,6 +433,7 @@ pub fn open_in_aegis(cfg: &ShieldConfig, raw_url: Option<&str>) -> AegisLaunchOu
     }
 }
 
+#[cfg(windows)]
 pub fn copy_to_clipboard(text: &str) {
     #[cfg(unix)]
     let program = PathBuf::from("/usr/bin/pbcopy");
@@ -464,22 +465,26 @@ pub fn is_direct_oauth_url_arg(arg: &str) -> bool {
 }
 
 /// OAuth handoff shared by the CLI `open` interceptor and the macOS URL router (Claude Desktop):
-/// Opens directly in Aegis without polluting Universal Clipboard with OAuth tokens; only copies
-/// to clipboard when takeover is disabled or Aegis launch fails.
+/// macOS never copies credentials on failure or when takeover is disabled.
 pub fn handle_oauth_url(cfg: &ShieldConfig, raw: &str) -> AegisLaunchOutcome {
     let url = match validate_launch_url(raw) {
         Ok(u) => u,
-        Err(e) => return blocked(raw.trim(), e),
+        Err(_) => return blocked("", "登录链接无效，已拦截"),
     };
     if cfg.oauth_takeover() {
         let out = open_in_aegis(cfg, Some(&url));
         if out.ok {
             return AegisLaunchOutcome {
+                url: String::new(),
                 message: "已在 Aegis 独立浏览器中打开授权页".to_string(),
                 ..out
             };
         }
     }
+    #[cfg(not(windows))]
+    return blocked("", "授权页未打开，请启用 Aegis 接管并重试。链接未复制。");
+    #[cfg(windows)]
+    {
     copy_to_clipboard(&url);
     if crate::aegis_install::is_real_home(cfg) {
         crate::guard::send_macos_notification(
@@ -493,6 +498,7 @@ pub fn handle_oauth_url(cfg: &ShieldConfig, raw: &str) -> AegisLaunchOutcome {
         action: "clipboard".to_string(),
         url,
         message: "授权链接已复制到剪贴板".to_string(),
+    }
     }
 }
 
@@ -584,6 +590,12 @@ mod tests {
         let cfg = ShieldConfig::from_home(home.clone());
         assert!(cfg.oauth_takeover());
         set_oauth_takeover(&cfg, false).expect("disable");
+        #[cfg(target_os = "macos")]
+        {
+            let disabled = ShieldConfig::from_home(home.clone());
+            let out = handle_oauth_url(&disabled, "https://claude.ai/oauth?code=private");
+            assert!(!out.ok && out.action == "blocked" && !out.url.contains("private"));
+        }
         assert!(!ShieldConfig::from_home(home.clone()).oauth_takeover());
         set_oauth_takeover(&cfg, true).expect("enable");
         assert!(ShieldConfig::from_home(home.clone()).oauth_takeover());

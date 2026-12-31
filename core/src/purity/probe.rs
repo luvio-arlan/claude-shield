@@ -2,7 +2,7 @@ use crate::config::ShieldConfig;
 use crate::latency::{ChannelRttTracker, RECONNECT_SUSPECT_FLOOR_MS};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -174,18 +174,6 @@ pub(crate) fn build_system_v4_client(cfg: &ShieldConfig, timeout_secs: u64) -> R
 
 pub fn build_direct_v4_client(timeout_secs: u64) -> Result<Client, reqwest::Error> {
     configure_h2_client(Client::builder().no_proxy(), timeout_secs)
-}
-
-pub fn build_direct_v6_client(timeout_secs: u64) -> Result<Client, reqwest::Error> {
-    Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .local_address(IpAddr::V6(Ipv6Addr::UNSPECIFIED))
-        .user_agent(UA)
-        .timeout(Duration::from_secs(timeout_secs))
-        .connect_timeout(Duration::from_secs(timeout_secs.min(2)))
-        .tcp_nodelay(true)
-        .build()
 }
 
 pub(crate) struct CfTrace {

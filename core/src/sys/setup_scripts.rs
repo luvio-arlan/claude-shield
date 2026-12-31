@@ -30,17 +30,11 @@ for arg in "$@"; do
         if [[ "${OUT}" == *'"action":"opened"'* ]]; then
           printf '\n\033[1;32m🛡️ [Claude Shield] 已在 Aegis 独立浏览器中打开授权页\033[0m\n' >&2
           exit 0
-        elif [[ "${OUT}" == *'"action":"clipboard"'* ]]; then
-          printf '\n\033[1;33m🔒 [Claude Shield] 授权链接已复制到剪贴板，请粘贴到 Aegis 完成登录：\033[0m\n%s\n\n' "${arg}" >&2
-          exit 0
         fi
       fi
     fi
-    printf '%s' "${arg}" | /usr/bin/pbcopy 2>/dev/null || true
-    printf '\n\033[1;33m🔒 [Claude Shield] 已拦截默认浏览器\033[0m\n' >&2
-    printf '\033[0;36m授权链接已复制到剪贴板，请粘贴到 Aegis 完成登录：\033[0m\n%s\n\n' "${arg}" >&2
-    /usr/bin/osascript -e 'display notification "授权链接已复制到剪贴板，请粘贴到 Aegis 完成登录。" with title "Claude Shield · 已拦截登录链接"' >/dev/null 2>&1 || true
-    exit 0
+    printf 'Claude Shield: 授权页未打开，请检查 Aegis 登录接管设置后重试。\n' >&2
+    exit 1
   fi
 done
 exec /usr/bin/open "$@"

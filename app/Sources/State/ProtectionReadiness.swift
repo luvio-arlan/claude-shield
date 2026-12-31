@@ -25,7 +25,7 @@ struct ProtectionCheckItem: Identifiable, Equatable {
 }
 
 enum ProtectionReadiness {
-    /// Must equal `TelemetrySnapshot.defenseCount`; `score` therefore equals `defenseScore(pf:)`.
+    /// Both the compact score and the console use these items.
     static let itemCount = TelemetrySnapshot.defenseCount
 
     struct Input {
@@ -47,7 +47,7 @@ enum ProtectionReadiness {
             && snap.claude_edge.regionCode != nil && !snap.regionBanned
         let systemOK = snap.tunOK && snap.tun.regionCode != nil && !snap.regionBanned
         let processesOK = !snap.desktopUnprotected && !snap.hasUnprotectedCLI
-        let loginOK = d.oauth_locked && (wantsAegisOAuth ? input.systemURLRouterActive : true)
+        let loginOK = d.oauth_locked && wantsAegisOAuth && input.systemURLRouterActive
         let privacyOK = d.sandbox_enabled && d.telemetry_disabled
         let firewalled = pf?.isVerified == true
 
@@ -75,7 +75,7 @@ enum ProtectionReadiness {
                 value: !d.oauth_locked ? "未接管"
                     : (wantsAegisOAuth
                         ? (input.systemURLRouterActive ? "在 Aegis 中打开" : "待确认默认路由")
-                        : "仅复制链接"),
+                        : "接管已关闭"),
                 detail: loginOK
                     ? "登录与授权页在隔离浏览器中打开"
                     : "登录页尚未固定走隔离浏览器，可能混入真实身份",
@@ -151,6 +151,11 @@ enum ProtectionReadiness {
                 actionTitle: firewalled ? nil : (input.firewallBusy ? "激活中…" : "一键开启")
             ),
         ]
+    }
+
+    static func repairs(_ items: [ProtectionCheckItem]) -> [ProtectionCheckItem.Action] {
+        let order: [ProtectionCheckItem.Action] = [.hideOriginal, .enableFirewall, .runCheckup]
+        return order.filter { action in items.contains { !$0.ok && $0.action == action } }
     }
 
     static func score(_ items: [ProtectionCheckItem]) -> Int {
