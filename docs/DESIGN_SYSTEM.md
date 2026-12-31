@@ -18,3 +18,9 @@
 ## 九景藏馆
 
 `assets/guardian/scene-1.jpg` 至 `scene-9.jpg` 为 1024 × 640，左侧保留深色留白，画面内不嵌字。卡背只显示徽记、编号、题句与持有人。
+
+藏馆根据最近 30 天的本地记录解锁卡面。声音可在设置中关闭。下图使用演示数据，原画由 AI 辅助创作。
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="./images/gallery-dark.jpg"><img src="./images/gallery.jpg" alt="九景藏馆，展示题句、试听、翻面和佩戴操作"></picture>
+
+[查看九张卡面](./images/nine-scenes.jpg) · [返回使用指南](../README.md)
