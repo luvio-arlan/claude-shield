@@ -31,6 +31,24 @@ import Foundation
             precondition(auditCalls == (ignore ? 0 : 1), "Only normal checks wait for a missing advisory score")
         }
         let checked = LaunchCheckRevision(profile: 1, route: 2, expectedIP: warning.currentIP, proxyPort: 7890, profileID: "primary")
+        let path = MenuLatency.Route(revision: checked, epoch: 1, ip: warning.currentIP, port: 7890)
+        let changed = MenuLatency.Route(revision: checked, epoch: 2, ip: warning.currentIP, port: 7890)
+        var latency = MenuLatency()
+        let start = ContinuousClock.now
+        precondition(!latency.record(route: path, ms: 326, age: 0, skipped: false, now: start))
+        precondition(!latency.record(route: path, ms: 326, age: 10, skipped: true, now: start + .seconds(11)))
+        precondition(latency.record(route: path, ms: nil, age: nil, skipped: false))
+        precondition(!latency.record(route: path, ms: nil, age: nil, skipped: false))
+        precondition(latency.value(for: path, now: start + .seconds(59)) == 326)
+        precondition(latency.value(for: path, now: start + .seconds(60)) == nil)
+        precondition(latency.value(for: changed) == nil)
+        precondition(!latency.record(route: path, ms: 280, age: 5, skipped: false, now: start))
+        precondition(latency.value(for: path) == 280 && !latency.missing)
+        precondition(latency.value(for: path, now: start + .seconds(55)) == nil)
+        precondition(!latency.record(route: nil, ms: nil, age: nil, skipped: false))
+        precondition(latency.value(for: path) == nil)
+        precondition(latency.record(route: changed, ms: nil, age: nil, skipped: true))
+        precondition(latency.value(for: changed) == nil)
         func adopted(profile: UInt64 = 2, route: UInt64 = 2, port: Int = 7890, id: String = "primary") -> LaunchCheckRevision {
             LaunchCheckRevision(profile: profile, route: route, expectedIP: "192.0.2.3", proxyPort: port, profileID: id)
         }

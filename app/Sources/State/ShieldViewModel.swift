@@ -552,6 +552,33 @@ final class ShieldViewModel: ObservableObject {
         }
     }
 
+    private var menuLatency = MenuLatency()
+    private var latencyExpiry: Task<Void, Never>?
+
+    private var latencyRoute: MenuLatency.Route {
+        .init(revision: launchCheckRevision, epoch: gateEpoch, ip: snapshot.expected_ip, port: snapshot.proxy_port)
+    }
+
+    var retainedMenuLatency: Int? {
+        showsSafe && menuLatency.missing ? menuLatency.value(for: latencyRoute) : nil
+    }
+
+    private func updateMenuLatency(_ result: TelemetrySnapshot?, skipped: Bool) -> Bool {
+        latencyExpiry?.cancel()
+        let verified = result?.isSafe == true && result?.hasSplitRoute == false
+        let retry = menuLatency.record(route: verified ? latencyRoute : nil,
+                                       ms: result?.api_latency.warm_rtt_ms,
+                                       age: result?.api_latency.sample_age_secs, skipped: skipped)
+        if menuLatency.missing, let deadline = menuLatency.deadline, deadline > .now {
+            latencyExpiry = Task { [weak self] in
+                try? await Task.sleep(until: deadline, clock: .continuous)
+                guard !Task.isCancelled, let self else { return }
+                self.onStatusChange?(self.snapshot, self.purity)
+            }
+        }
+        return retry
+    }
+
     func refresh(
         force: Bool = false,
         mode: TelemetryProbeMode? = nil,
@@ -581,7 +608,8 @@ final class ShieldViewModel: ObservableObject {
         lastProbeAttemptAt = startedAt
         isProbeInFlight = true
         if userInitiated { isRefreshing = true }
-        let apiFresh = snapshot.api_latency.warm_rtt_ms != nil && (snapshot.api_latency.sample_age_secs ?? 999) < 55
+        // Leave time for the next idle tick and a retry before the sample expires.
+        let apiFresh = !menuLatency.missing && menuLatency.value(for: latencyRoute, now: .now.advanced(by: .seconds(20))) != nil
         let skipApi: Bool = request.skipApiOverride ?? (
             resolvedMode == .light && !userInitiated
                 && (!snapshot.isSafe || (!isUIVisible && !snapshot.anyClaudeRunning && apiFresh))
@@ -618,6 +646,7 @@ final class ShieldViewModel: ObservableObject {
 
     private func applyTelemetryResult(_ result: TelemetrySnapshot?, startedAt: Date, skippedApi: Bool = false) {
         guard let result = result?.withLiveGate(gateStatus) else {
+            _ = updateMenuLatency(nil, skipped: skippedApi)
             lastRefreshAt = nil
             onStatusChange?(snapshot, purity)
             return
@@ -626,6 +655,7 @@ final class ShieldViewModel: ObservableObject {
         let ownsHold = ownsVerifyingHold(result: result, startedAt: startedAt)
         defer { finishExitVerification(startedAt: startedAt) }
         if self.snapshot.differsVisually(from: result) { self.snapshot = result }
+        let retryLatency = updateMenuLatency(result, skipped: skippedApi)
         if self.loginAutoStart != result.defenses.login_item_enabled { self.loginAutoStart = result.defenses.login_item_enabled }
         if result.defenses.original_app_exposed && result.defenses.hideOriginalPreference { triggerAutoHideOriginalAppIfNeeded() }
 
@@ -645,7 +675,7 @@ final class ShieldViewModel: ObservableObject {
             self.onStatusChange?(result, self.purity)
             self.rescheduleTimer()
             self.reconcileStalePurityIfNeeded(for: result)
-            if skippedApi && result.api_latency.warm_rtt_ms == nil && !self.isSystemAsleep && self.pendingRefresh == nil {
+            if retryLatency && !self.isSystemAsleep && self.pendingRefresh == nil {
                 self.refresh(force: true, mode: .light, resetPool: false, userInitiated: false, skipApiOverride: false)
             }
             return

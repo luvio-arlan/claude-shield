@@ -262,3 +262,42 @@ extension SpaceExitMeasurementModel {
         return proxyPort(String(fallback), excluding: gatePort)
     }
 }
+
+/// Display only. A cached RTT must never count as a successful probe.
+struct MenuLatency {
+    struct Route: Equatable {
+        let revision: LaunchCheckRevision
+        let epoch: UInt64
+        let ip: String
+        let port: Int
+    }
+
+    private var route: Route?
+    private var ms: Int?
+    private(set) var deadline: ContinuousClock.Instant?
+    private(set) var missing = false
+
+    func value(for current: Route, now: ContinuousClock.Instant = .now) -> Int? {
+        guard current == route, let deadline, now < deadline else { return nil }
+        return ms
+    }
+
+    // Retry the first miss only. Skipped checks and retries never renew the sample.
+    mutating func record(route current: Route?, ms sample: Int?, age: Int?, skipped: Bool,
+                         now: ContinuousClock.Instant = .now) -> Bool {
+        if current != route || current == nil { self = Self() }
+        guard let current else { return false }
+        route = current
+        guard let sample else {
+            let retry = skipped || !missing
+            missing = true
+            return retry
+        }
+        missing = false
+        ms = sample
+        let remaining = 60 - min(60, max(0, age ?? 60))
+        let expiry = now.advanced(by: .seconds(remaining))
+        deadline = skipped ? min(deadline ?? expiry, expiry) : expiry
+        return false
+    }
+}

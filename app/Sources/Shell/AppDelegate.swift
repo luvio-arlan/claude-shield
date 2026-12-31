@@ -448,10 +448,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             return
         }
         if viewModel.showsSafe {
-            // Always keep the menu bar locked to calibrated Anthropic API RTT (refreshed every ~55s
-            // even while idle) — never silently substitute Cloudflare edge `proxy.latency_ms`, which
+            // Only use calibrated API RTT. Never substitute Cloudflare edge `proxy.latency_ms`, which
             // is structurally ~90–100ms lower and caused a jarring 200ms → 330ms jump on click.
-            let bestMs = snap.api_latency.warm_rtt_ms
+            let bestMs = snap.api_latency.warm_rtt_ms ?? viewModel.retainedMenuLatency
             let msText = bestMs.map { " \($0)ms" } ?? ""
             let freshP = viewModel.freshPurity
             let gradeText = freshP.map { " · \($0.grade)" } ?? ""
