@@ -235,3 +235,27 @@ fn service_timeout_is_not_drift_and_transit_is_not_a_penalty() {
     assert_eq!(score, 60);
     assert!(factors.iter().any(|f| f.severity == "critical" && f.detail.contains("192.0.2.3")));
 }
+
+#[test]
+fn only_distinct_valid_system_exits_add_a_factor() {
+    let dns = DnsProbeInfo { geo: Some("US".into()), ip: None, leaked: false };
+    let mut s = base_signals(&dns);
+    let factors = |s: &PuritySignals<'_>| evaluate_purity_score(s).3;
+    let baseline = factors(&s).len();
+    for ip in [s.tun_ip, "", "不可达"] {
+        s.system_canary_ip = Some(ip);
+        assert_eq!(factors(&s).len(), baseline);
+    }
+    s.system_canary_ip = Some("192.0.2.2");
+    let result = factors(&s);
+    assert_eq!(result.len(), baseline + 1);
+    let diff = result.iter().find(|f| f.detail.contains("192.0.2.2")).unwrap();
+    assert!(diff.detail.contains(s.tun_ip));
+    assert_eq!(diff.penalty, 0);
+    s.tun_ip = "不可达";
+    s.dual_channel_match = false;
+    assert!(!factors(&s).iter().any(|f| f.detail.contains("192.0.2.2")));
+    s.tun_ip = "2001:db8::1";
+    s.system_canary_ip = Some("2001:0db8::1");
+    assert!(!factors(&s).iter().any(|f| f.detail.contains("2001:0db8::1")));
+}

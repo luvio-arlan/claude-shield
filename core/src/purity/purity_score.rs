@@ -375,8 +375,8 @@ pub(crate) fn evaluate_purity_score(s: &PuritySignals<'_>) -> (u8, String, Strin
         }
         ExitChannelState::VerifiedMatch => {
             let (severity, title, detail, penalty) = match s.api_exit {
-                ApiExit::Verified => ("good", "出口与设定一致",
-                    format!("网页、API 和系统复核均符合绑定出口 {}", s.exit_ip), 0),
+                ApiExit::Verified => ("good", "Claude 出口一致",
+                    format!("代理网页、系统网页和 API 均使用 {}", s.exit_ip), 0),
                 ApiExit::Unverified => ("warn", "API 出口未核验", "无法确认 API 出口或地区，请重新体检。".into(), -12),
                 ApiExit::Mismatch(ip) => ("critical", "Claude API 出口偏离",
                     format!("网页出口 {} · API 出口 {ip}，请检查分流规则。", s.exit_ip), -40),
@@ -386,10 +386,15 @@ pub(crate) fn evaluate_purity_score(s: &PuritySignals<'_>) -> (u8, String, Strin
             factors.push(RiskFactor { severity: severity.into(), title: title.into(), detail, penalty });
         }
     }
-    if let Some(ip) = s.system_canary_ip {
+    // A tunnel triggers a second probe even when both routes share one exit.
+    let parse_ip = |ip: &str| ip.parse::<std::net::IpAddr>().ok();
+    if let Some((general, web)) = s.system_canary_ip.and_then(parse_ip)
+        .zip(parse_ip(s.tun_ip))
+        .filter(|(general, web)| general != web)
+    {
         factors.push(RiskFactor {
-            severity: "warn".into(), title: "系统通用出口与网页出口不同".into(),
-            detail: format!("通用出口 {ip} · 系统网页复核 {}。通用地址不同本身不表示泄露。", s.tun_ip),
+            severity: "warn".into(), title: "系统与 Claude 网页使用不同出口".into(),
+            detail: format!("系统通用 {general} · Claude 网页 {web}"),
             penalty: 0,
         });
     }
