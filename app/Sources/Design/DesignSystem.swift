@@ -175,6 +175,15 @@ private struct LatencySparklineChart: View {
 
     private static let inset: CGFloat = 10
 
+    private static func referenceLabelY(points: [CGPoint], width: CGFloat, height: CGFloat, baselineY: CGFloat) -> CGFloat {
+        // Include the segment entering the label area, even for a two-sample chart.
+        let first = points.firstIndex { $0.x >= width - 112 } ?? points.count
+        let tail = points.dropFirst(max(0, first - 1)).map(\.y)
+        let above = min(baselineY, tail.min() ?? baselineY) - 13
+        let below = max(baselineY, tail.max() ?? baselineY) + 13
+        return above >= 10 ? above : min(height - 10, below)
+    }
+
     var body: some View {
         GeometryReader { geo in
             let w = max(1, geo.size.width)
@@ -213,13 +222,15 @@ private struct LatencySparklineChart: View {
                         }
                         .stroke(palette.subtleLabelColor.opacity(0.55), style: StrokeStyle(lineWidth: 0.8, dash: [3, 4]))
                         if hoverIdx == nil {
+                            let labelY = Self.referenceLabelY(points: pts, width: w, height: h, baselineY: y)
                             Text("日常 \(base) ms")
                                 .font(ShieldType.monoCaption)
                                 .foregroundColor(palette.subtleLabelColor)
                                 .padding(.horizontal, 5)
                                 .background(Capsule().fill(palette.recessedTray))
                                 .frame(width: max(40, w - 16), alignment: .trailing)
-                                .position(x: w * 0.5, y: max(9, y - 9))
+                                .position(x: w * 0.5, y: labelY)
+                                .zIndex(1)
                         }
                     }
 

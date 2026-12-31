@@ -47,6 +47,7 @@ shield_gate_tests() (
     "${TOOLCHAIN_ROOT}/app/Sources/State/Models.swift" \
     "${TOOLCHAIN_ROOT}/app/Sources/State/GateUpdates.swift" \
     "${TOOLCHAIN_ROOT}/app/Sources/State/CityScene.swift" \
+    "${TOOLCHAIN_ROOT}/app/Sources/State/ApplicationProtection.swift" \
     "${TOOLCHAIN_ROOT}/app/Tests/GateUpdateTests.swift" -o "${tmp_gate}/gate-tests"
   "${tmp_gate}/gate-tests"
 )

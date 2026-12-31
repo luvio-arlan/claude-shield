@@ -8,6 +8,18 @@ import Foundation
         precondition(CityScene.resolve("Nairobi").index == 71)
         precondition(CityScene.resolve("Reykjavík") == CityScene(title: "Reykjavík", index: 0))
         precondition(CityScene.resolve(nil) == CityScene(title: "位置未知", index: 0))
+        precondition(CityScene.background(forTimeZone: "America/Los_Angeles").title == "洛杉矶")
+        precondition(CityScene.background(forTimeZone: "Europe/Berlin").title == "法兰克福")
+        precondition(CityScene.resolve("Berlin").title == "柏林")
+        precondition(CityScene.background(forTimeZone: "Asia/Tokyo").index == 12)
+        precondition(ApplicationProtection.evaluate(networkReady: true, running: false, configured: true) == .ready)
+        precondition(ApplicationProtection.evaluate(networkReady: true, running: true, configured: true) == .protecting)
+        precondition(ApplicationProtection.evaluate(networkReady: true, running: false, configured: false) == .needsSetup)
+        precondition(ApplicationProtection.evaluate(networkReady: true, running: true, configured: false) == .pending)
+        for running in [true, false] {
+            precondition(ApplicationProtection.evaluate(networkReady: false, running: running, configured: true) == .network)
+            precondition(ApplicationProtection.evaluate(networkReady: false, running: running, configured: true, unprotected: true) == .unprotected)
+        }
         let urgent = TelemetryRequest(mode: .light, resetPool: true, userInitiated: false, skipApiOverride: true)
         let manual = TelemetryRequest(mode: .full, resetPool: true, userInitiated: true, skipApiOverride: nil)
         let tick = TelemetryRequest(mode: .light, resetPool: false, userInitiated: false, skipApiOverride: false)

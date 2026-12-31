@@ -207,6 +207,8 @@ struct ShieldDashboardView: View {
     // below the native controls while aligning the brand and page heading.
     private let titleBarClearance: CGFloat = 36
     private let headingTop: CGFloat = 50
+    // Align page titles with the brand name above the version line.
+    private let headingLift: CGFloat = 8
 
     // MARK: - Sidebar
 
@@ -396,9 +398,31 @@ struct ShieldDashboardView: View {
 
     // MARK: - Main Canvas
 
+    @ViewBuilder
+    private var cityBackdrop: some View {
+        if !reduceTransparency, !state.showOnboarding {
+            let zone = vm.profileStore?.activeProfile?.target_tz ?? vm.snapshot.target_tz
+            let scene = CityScene.background(forTimeZone: zone)
+            if let image = CityPanorama.image(scene.index) ?? CityPanorama.image(0) {
+                Image(decorative: image, scale: 2)
+                    .resizable().interpolation(.high).scaledToFill()
+                    .frame(width: 460, height: 150)
+                    .clipped()
+                    .mask(LinearGradient(colors: [.clear, .black, .black], startPoint: .leading, endPoint: .trailing))
+                    .mask(LinearGradient(stops: [.init(color: .black, location: 0.5),
+                                                .init(color: .clear, location: 1)],
+                                         startPoint: .top, endPoint: .bottom))
+                    .opacity(isDark ? 0.13 : 0.20)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+
     private var mainCanvasColumn: some View {
         ZStack(alignment: .bottom) {
             Color.clear.ignoresSafeArea()
+                .overlay(alignment: .topTrailing) { cityBackdrop }
 
             VStack(spacing: 0) {
                 topBarHeader
@@ -575,8 +599,8 @@ struct ShieldDashboardView: View {
         }
         .frame(height: 44)
         .padding(.horizontal, 24)
-        .padding(.top, headingTop)
-        .padding(.bottom, 16)
+        .padding(.top, headingTop - headingLift)
+        .padding(.bottom, 16 + headingLift)
         .frame(maxWidth: 1040, alignment: .leading)
         .frame(maxWidth: .infinity, alignment: .center)
     }

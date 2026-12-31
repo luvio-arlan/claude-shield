@@ -1,6 +1,7 @@
 {
   "$schema": "Claude Shield Performance & Resource Budgets (CI-Enforced)",
   "assets": {
+    "city_assets_total_kb": 1000,
     "guardian_assets_total_kb": 1300,
     "app_icons_total_kb": 800
   },

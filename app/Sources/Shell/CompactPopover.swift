@@ -1,35 +1,4 @@
 import SwiftUI
-import ImageIO
-
-// Decode only the selected sheet and retain a single cropped scene.
-@MainActor
-private enum CityPanorama {
-    private static var last: (index: Int, image: CGImage)?
-    private static let edges = [
-        [0,209,418,627,836,1045,1254],
-        [0,209,418,627,836,1045,1254],
-        [0,235,470,690,880,1065,1254],
-        [0,234,443,651,862,1063,1254],
-        [0,234,443,664,861,1061,1254],
-        [0,234,448,659,862,1057,1254]
-    ]
-
-    static func image(_ index: Int) -> CGImage? {
-        if last?.index == index { return last?.image }
-        let sheet = index / 12
-        let row = (index % 12) / 2
-        guard edges.indices.contains(sheet),
-              let url = Bundle.main.url(forResource: "city-\(sheet)", withExtension: "heic"),
-              let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
-        let y = edges[sheet][row]
-        let rect = CGRect(x: (index % 2) * 627 + 5, y: y + 5,
-                          width: 617, height: edges[sheet][row + 1] - y - 10)
-        guard let crop = image.cropping(to: rect) else { return nil }
-        last = (index, crop)
-        return crop
-    }
-}
 
 extension ShieldPopoverView {
     var compactContent: some View {
@@ -75,13 +44,13 @@ extension ShieldPopoverView {
         return ZStack(alignment: .topTrailing) {
             if let image = CityPanorama.image(scene.index) ?? CityPanorama.image(0) {
                 Image(decorative: image, scale: 2)
-                    .resizable()
+                    .resizable().interpolation(.high)
                     .frame(width: 366, height: 157)
             }
-            LinearGradient(colors: [.white.opacity(0.60), .white.opacity(0.33), .clear],
-                           startPoint: .leading, endPoint: .trailing)
+            LinearGradient(colors: [.white.opacity(0.36), .white.opacity(0.14), .clear],
+                           startPoint: .topLeading, endPoint: .center)
             LinearGradient(colors: [.clear, palette.popoverCardSurface], startPoint: .top, endPoint: .bottom)
-                .frame(height: 30).frame(maxHeight: .infinity, alignment: .bottom)
+                .frame(height: 24).frame(maxHeight: .infinity, alignment: .bottom)
             HStack(spacing: 10) {
                 Image(systemName: status.tone == .good ? "checkmark.shield.fill" :
                         (status.tone == .info ? "shield.fill" : "exclamationmark.shield.fill"))
@@ -90,9 +59,12 @@ extension ShieldPopoverView {
                     Text(title).font(.system(size: 21, weight: .bold))
                         .foregroundColor(heroPalette.inkPrimary)
                         .lineLimit(1).minimumScaleFactor(0.7)
-                    Label(scene.title, systemImage: "mappin.circle.fill")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(heroPalette.labelColor).lineLimit(1)
+                    HStack(spacing: 5) {
+                        Image(systemName: "mappin.and.ellipse").foregroundColor(color)
+                        Text(scene.title)
+                    }
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(heroPalette.labelColor).lineLimit(1)
                 }
                 Spacer(minLength: 0)
             }
@@ -106,7 +78,7 @@ extension ShieldPopoverView {
                         Circle().fill(warnAmber).frame(width: 7, height: 7)
                     }
                 }
-                .padding(16)
+                .padding(.top, 20).padding(.trailing, 16)
         }
         .frame(width: 366, height: 157)
         .background(Color.white)
@@ -165,34 +137,35 @@ extension ShieldPopoverView {
     }
 
     private var compactApplications: some View {
-        let snap = vm.snapshot
-        let status = vm.statusPresentation
-        let live: (String, ShieldTone) = status.tone == .good ? ("已保护", .good) : (status.badge, status.tone)
-        let idle: (String, ShieldTone) = ("未运行", .neutral)
-        let risk: (String, ShieldTone) = ("未保护", .danger)
+        let ready = vm.showsSafe && vm.statusPresentation.tone == .good
         return HStack(spacing: 0) {
-            appIndicator("Claude", "desktopcomputer", snap.desktopUnprotected ? risk : (snap.desktopRunning ? live : idle))
-            appIndicator("Claude Code", "terminal", snap.hasUnprotectedCLI ? risk :
-                (snap.hasActiveCLI ? (snap.defenses.cli_ready ? live : ("待核验", .warn)) : idle))
-            appIndicator("Aegis", "safari", aegisIndicator)
+            appIndicator("Claude", "desktopcomputer", .desktop(vm.snapshot, networkReady: ready))
+            appIndicator("Claude Code", "terminal", .code(vm.snapshot, networkReady: ready))
+            appIndicator("Aegis", "safari", .aegis(vm.aegisStatus, networkReady: ready,
+                         profileID: vm.profileStore?.activeProfile?.id, gatePort: vm.gateStatus?.gate_port))
         }
         .frame(height: 82)
     }
 
-    private var aegisIndicator: (String, ShieldTone) {
-        guard let app = vm.aegisStatus else { return ("待核验", .neutral) }
-        guard app.supported else { return ("不支持", .neutral) }
-        guard app.installed else { return ("未安装", .neutral) }
-        guard app.running else { return ("未运行", .neutral) }
-        let status = vm.statusPresentation
-        guard status.tone == .good else { return (status.badge, status.tone) }
-        guard app.configured, app.gate_ready, vm.gateStatus?.isOpen == true,
-              app.identity.profile_id == vm.profileStore?.activeProfile?.id else { return ("待核验", .warn) }
-        return ("已保护", .good)
-    }
-
-    private func appIndicator(_ name: String, _ icon: String, _ state: (String, ShieldTone)) -> some View {
-        VStack(spacing: 2) {
+    private func appIndicator(_ name: String, _ icon: String, _ protection: ApplicationProtection) -> some View {
+        let state: (String, ShieldTone)
+        switch protection {
+        case .ready: state = ("防护就绪", .good)
+        case .protecting: state = ("防护中", .good)
+        case .unprotected: state = ("未保护", .danger)
+        case .pending: state = ("待核验", .info)
+        case .needsSetup: state = ("待配置", .warn)
+        case .unavailable: state = ("未安装", .neutral)
+        case .unsupported: state = ("不支持", .neutral)
+        case .network:
+            // A process-specific warning belongs only to the affected application.
+            if vm.snapshot.desktopUnprotected || vm.snapshot.hasUnprotectedCLI {
+                state = ("待核验", .neutral)
+            } else {
+                state = (vm.statusPresentation.badge, vm.statusPresentation.tone)
+            }
+        }
+        return VStack(spacing: 2) {
             Image(systemName: icon).font(.system(size: 19, weight: .medium)).frame(height: 22)
             Text(name).font(ShieldType.captionSemibold).foregroundColor(labelColor)
             Text(state.0).font(ShieldType.caption2Medium)

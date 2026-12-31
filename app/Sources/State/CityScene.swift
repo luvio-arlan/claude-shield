@@ -97,6 +97,12 @@ struct CityScene: Equatable {
         return result
     }()
 
+    // Identity presets use the Berlin zone for Frankfurt. Never use this mapping for an observed exit.
+    static func background(forTimeZone zone: String) -> CityScene {
+        if zone == "Europe/Berlin" { return resolve("Frankfurt") }
+        return resolve(zone.split(separator: "/").last.map(String.init))
+    }
+
     static func resolve(_ city: String?) -> CityScene {
         let name = city?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let normalized = key(name)

@@ -22,6 +22,14 @@ def _load_budget() -> dict:
 
 def check_assets(budget: dict, failures: list[str]) -> None:
     limits = budget["assets"]
+    city_files = list((ROOT / "assets/cities").glob("city-*.heic"))
+    required = {f"city-{i}.heic" for i in range(6)} | {"city-los-angeles.heic"}
+    missing_cities = required - {p.name for p in city_files if p.stat().st_size}
+    if missing_cities:
+        failures.append(f"[PERF_BUDGET] Missing city artwork: {sorted(missing_cities)}")
+    city_kb = sum(p.stat().st_size for p in city_files) / 1024
+    _enforce_max("City artwork total", city_kb, limits["city_assets_total_kb"], "KB", failures)
+    print(f"  assets: cities={city_kb:.1f}/{limits['city_assets_total_kb']} KB")
     guardian_paths = [ROOT / f"assets/guardian/scene-{i}.jpg" for i in range(1, 10)]
     missing = [p.name for p in guardian_paths if not p.is_file()]
     if missing:
