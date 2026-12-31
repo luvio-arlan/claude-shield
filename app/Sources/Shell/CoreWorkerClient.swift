@@ -3,11 +3,6 @@ import Darwin
 
 // MARK: - Single-Process In-Process Rust FFI Engine Client (Zero Subprocess / Zero-Copy JSON Decode)
 
-enum TelemetryProbeMode: String, Sendable {
-    case light
-    case full
-}
-
 enum TelemetryFetchOutcome: Sendable {
     case snapshot(TelemetrySnapshot)
     case superseded
@@ -116,7 +111,7 @@ final class CoreWorkerClient: @unchecked Sendable {
         }
     }
 
-    /// Supersede the routine light tick in flight so an urgent post-change check starts now.
+    /// Drop superseded telemetry when a replacement is queued. Gate checks run independently.
     func preemptProbes() {
         claude_shield_preempt_probes()
     }

@@ -304,58 +304,49 @@ impl SentinelProbePool {
         _baseline: Option<&ExitFingerprint>,
     ) -> SentinelVerdict {
         let override_url = verifier.trace_url_override.as_deref();
-        let deadline = Instant::now() + SENTINEL_PROBE_TIMEOUT;
-        let first = if let Some(client) = self.proxy_client(upstream_port) {
-            fetch_trace(client, override_url, CLAUDE_TRACE_URLS, deadline).await
-        } else {
-            None
-        };
-        let probed = match first {
-            Some(hit) => Some(hit),
-            None => {
-                let retry_deadline = Instant::now() + SENTINEL_PROBE_TIMEOUT;
-                match self.proxy_client(upstream_port) {
-                    Some(fresh) => fetch_trace(fresh, override_url, CLAUDE_TRACE_URLS, retry_deadline).await,
-                    None => None,
+        // As in restore, check independent routes concurrently. Either failure
+        // stops the other probe. Never contact the API before both pass.
+        let primary = self.proxy_client(upstream_port).cloned();
+        let web = async {
+            for _ in 0..2 {
+                let Some(client) = primary.as_ref() else { break };
+                let deadline = Instant::now() + SENTINEL_PROBE_TIMEOUT;
+                let Some((ip, loc, colo)) = fetch_trace(client, override_url, CLAUDE_TRACE_URLS, deadline).await else {
+                    continue;
+                };
+                if ip != expected_ip {
+                    return Err(SentinelVerdict::Trip { reason: "ip_drift", observed_ip: Some(ip) });
                 }
-            }
-        };
-        let Some((exit_ip, loc, colo)) = probed else {
-            return SentinelVerdict::Trip { reason: "offline", observed_ip: Some("unreachable".into()) };
-        };
-        if exit_ip != expected_ip {
-            return SentinelVerdict::Trip { reason: "ip_drift", observed_ip: Some(exit_ip) };
-        }
-        if !loc.as_deref().is_some_and(is_region_supported) {
-            let reason = if loc.is_none() { "network_unverified" } else { "region_banned" };
-            return SentinelVerdict::Trip { reason, observed_ip: Some(exit_ip) };
-        }
-
-        // Two-stage safe-SNI system-route check runs whenever live probing is active, gating
-        // Stage 2 strictly on active TUN so physical NICs never emit `SNI=claude.ai`.
-        if override_url.is_none() {
-            let deadline = Instant::now() + TRANSIT_PROBE_TIMEOUT;
-            let mut system = match self.direct_client() {
-                Some(direct) => fetch_direct_system_trace(direct, upstream_port, expected_ip, has_active_tun, deadline).await,
-                None => None,
-            };
-            if system.is_none() {
-                let retry_deadline = Instant::now() + TRANSIT_PROBE_TIMEOUT;
-                if let Some(fresh) = self.direct_client() {
-                    system = fetch_direct_system_trace(fresh, upstream_port, expected_ip, has_active_tun, retry_deadline).await;
+                if !loc.as_deref().is_some_and(is_region_supported) {
+                    let reason = if loc.is_none() { "network_unverified" } else { "region_banned" };
+                    return Err(SentinelVerdict::Trip { reason, observed_ip: Some(ip) });
                 }
+                return Ok((ip, loc, colo));
             }
-            let Some((dip, dloc, _)) = system else {
-                return SentinelVerdict::Trip { reason: "network_unverified", observed_ip: None };
-            };
-            if !dloc.as_deref().is_some_and(is_region_supported) {
-                return SentinelVerdict::Trip { reason: "tun_region_leak", observed_ip: Some(dip) };
+            Err(SentinelVerdict::Trip { reason: "offline", observed_ip: Some("unreachable".into()) })
+        };
+        let system = async {
+            if override_url.is_some() { return Ok(()); }
+            for _ in 0..2 {
+                let Some(direct) = self.direct_client() else { continue };
+                let deadline = Instant::now() + TRANSIT_PROBE_TIMEOUT;
+                let Some((ip, loc, _)) = fetch_direct_system_trace(
+                    direct, upstream_port, expected_ip, has_active_tun, deadline,
+                ).await else { continue };
+                if !loc.as_deref().is_some_and(is_region_supported) {
+                    return Err(SentinelVerdict::Trip { reason: "tun_region_leak", observed_ip: Some(ip) });
+                }
+                if ip != expected_ip {
+                    return Err(SentinelVerdict::Trip { reason: "ip_drift", observed_ip: Some(ip) });
+                }
+                return Ok(());
             }
-            if dip != expected_ip {
-                return SentinelVerdict::Trip { reason: "ip_drift", observed_ip: Some(dip) };
-            }
-        }
-
+            Err(SentinelVerdict::Trip { reason: "network_unverified", observed_ip: None })
+        };
+        let (exit_ip, loc, colo) = match tokio::try_join!(web, system) {
+            Ok((trace, ())) => trace,
+            Err(trip) => return trip,
+        };
         if let Err(api) = crate::service_route::verify_api(upstream_port, expected_ip, override_url).await {
             return SentinelVerdict::Trip { reason: api.reason, observed_ip: api.observed_ip };
         }
@@ -617,8 +608,8 @@ pub(crate) fn direct_tun_compatible(expected_ip: &str, direct_hit: Option<&(Stri
     dip == expected_ip && region_ok
 }
 
-const REVERIFY_BACKOFF_MS: &[u64] = &[300, 500, 900, 1800, 3500];
-const WAKE_REVERIFY_SETTLE: Duration = Duration::from_millis(120);
+const REVERIFY_BACKOFF_MS: &[u64] = &[60, 250, 600, 1200, 2400, 3500];
+const WAKE_REVERIFY_SETTLE: Duration = Duration::from_millis(40);
 
 /// Autonomous fresh-connection re-verification while the gate is closed after a transient/network/node trip.
 /// Returns `true` when the supervisor should break and exit on shutdown.

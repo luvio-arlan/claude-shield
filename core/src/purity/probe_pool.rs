@@ -12,9 +12,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 use tokio::sync::Notify;
 
-/// Lets an urgent post-change check supersede a routine light tick that is still in flight, so an
-/// exit verdict never queues behind a stale probe (or a 4.5s timeout on a node that just died).
-/// Urgent / reset / full probes are never cancelled; a superseded tick reports nothing (no fake data).
+/// A newer route can supersede in-flight telemetry. Gate and launch checks never
+/// use this cancellation path. A superseded probe returns no measurement.
 #[derive(Default)]
 pub struct ProbePreempt {
     seq: AtomicU64,
@@ -158,6 +157,17 @@ impl ProbePool {
                 proxy_canary: None, api_latency: ApiLatencyMetrics::empty(),
             };
         }
+        // The neutral proxy sample is independent of service eligibility. Start it
+        // after the policy check and overlap it with the mandatory route probes.
+        let (mut result, canary) = tokio::join!(
+            self.measure_routes(cfg, reset_pool, full_burst, skip_api),
+            probe_proxy_canary(cfg.proxy_port),
+        );
+        result.proxy_canary = canary;
+        result
+    }
+
+    async fn measure_routes(&mut self, cfg: &ShieldConfig, reset_pool: bool, full_burst: bool, skip_api: bool) -> NetworkProbeResult {
         self.ensure_clients(cfg, reset_pool, full_burst);
         let had_proxy_history = self.last_cf_used.is_some();
         let had_tun_history = self.last_tun_used.is_some();
@@ -297,12 +307,9 @@ impl ProbePool {
         }
 
         // Skip only the optional latency burst, never the independent API route check.
-        // A separate neutral canary shows what non-service requests through this port see.
-        let eligible = is_safe_to_probe_anthropic_api(cfg, &claude_edge, &tun);
-        let (api_edge, proxy_canary) = tokio::join!(
-            async { if eligible { Some(probe_api_exit(cfg.proxy_port, &cfg.expected_ip).await) } else { None } },
-            probe_proxy_canary(cfg.proxy_port),
-        );
+        let api_edge = if is_safe_to_probe_anthropic_api(cfg, &claude_edge, &tun) {
+            Some(probe_api_exit(cfg.proxy_port, &cfg.expected_ip).await)
+        } else { None };
         let api_latency = if api_edge.as_ref().is_some_and(|api| api.verified_for(&cfg.expected_ip)) {
             let api_identity = format!("{}|{}", claude_edge.ip, cfg.proxy_port);
             self.api_tracker.sync_identity(&api_identity);
@@ -366,7 +373,7 @@ impl ProbePool {
             tun,
             claude_edge,
             api_edge,
-            proxy_canary,
+            proxy_canary: None,
             system_canary,
             api_latency,
         }
@@ -383,23 +390,21 @@ impl ProbePool {
         self.run_telemetry_cycle(cfg, reset_pool, false, skip_api).await
     }
 
-    /// Routine light tick that yields to any urgent check fired after `mark` (`None` = superseded).
-    /// `reset_pool` ticks are themselves the urgent post-change verdict and always run to completion.
-    pub async fn probe_light_preemptible(
+    /// Only telemetry is cancellable. Throw out partially warmed sockets on
+    /// cancellation so the next route starts with a fresh transport.
+    pub(crate) async fn telemetry_preemptible(
         &mut self,
         cfg: &ShieldConfig,
         reset_pool: bool,
+        full: bool,
         skip_api: bool,
         preempt: &ProbePreempt,
         mark: u64,
     ) -> Option<NetworkProbeResult> {
-        if reset_pool {
-            return Some(self.probe_light_opts(cfg, true, skip_api).await);
-        }
         tokio::select! {
             biased;
-            _ = preempt.superseded_since(mark) => None,
-            net = self.probe_light_opts(cfg, false, skip_api) => Some(net),
+            _ = preempt.superseded_since(mark) => { self.reset(cfg); None },
+            net = self.run_telemetry_cycle(cfg, reset_pool, full, skip_api && !full) => Some(net),
         }
     }
 
@@ -457,6 +462,20 @@ mod tests {
             p.fire();
         };
         tokio::time::timeout(std::time::Duration::from_millis(200), async { tokio::join!(waiter, firer) }).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn route_change_discards_stale_full_and_reset_jobs_before_network_io() {
+        let cfg = ShieldConfig::from_home(PathBuf::from("/tmp/nonexistent-pool-test"));
+        let mut pool = ProbePool::new(&cfg);
+        let cancel = ProbePreempt::default();
+        let mark = cancel.mark();
+        cancel.fire();
+        for (reset, full) in [(true, false), (false, true), (true, true)] {
+            pool.last_cf_used = Some(Instant::now());
+            assert!(pool.telemetry_preemptible(&cfg, reset, full, false, &cancel, mark).await.is_none());
+            assert!(pool.last_cf_used.is_none());
+        }
     }
 
     fn sample_channel(ip: &str, loc: Option<&str>, reachable: bool) -> ChannelProbe {

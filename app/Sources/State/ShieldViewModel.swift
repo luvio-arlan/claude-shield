@@ -165,7 +165,7 @@ final class ShieldViewModel: ObservableObject {
     var lastAutoRouterPromptAt: Date = .distantPast
     var lastAutoPurityRecoveryAt: Date = .distantPast
     private var toastDismissTask: Task<Void, Never>?
-    private var pendingRefresh: (mode: TelemetryProbeMode, resetPool: Bool, userInitiated: Bool, skipApiOverride: Bool?)?
+    private var pendingRefresh: TelemetryRequest?
     @Published var liveExit = LiveExitState()
 
     var isUIVisible: Bool { isPopoverVisible || isDashboardVisible }
@@ -201,7 +201,7 @@ final class ShieldViewModel: ObservableObject {
         if visible {
             flushHiddenGateStatus()
             let needsLive = lastRefreshAt.map { Date().timeIntervalSince($0) >= 2.2 } ?? true
-            if needsLive || snapshot.api_latency.warm_rtt_ms == nil {
+            if !loadingInitialState && !isProbeInFlight && (needsLive || snapshot.api_latency.warm_rtt_ms == nil) {
                 refresh(force: true, mode: .light, userInitiated: false)
             }
             refreshProtectionStatus()
@@ -216,7 +216,7 @@ final class ShieldViewModel: ObservableObject {
         if visible {
             flushHiddenGateStatus()
             let needsLive = lastRefreshAt.map { Date().timeIntervalSince($0) >= 2.2 } ?? true
-            if needsLive || snapshot.api_latency.warm_rtt_ms == nil {
+            if !loadingInitialState && !isProbeInFlight && (needsLive || snapshot.api_latency.warm_rtt_ms == nil) {
                 refresh(force: true, mode: .light, userInitiated: false)
             }
             if checkProtection { runAutopilot() }
@@ -273,11 +273,30 @@ final class ShieldViewModel: ObservableObject {
         }.joined(separator: "|")
     }
 
-    func startMonitoring(initialFullProbe: Bool = false) {
+    private(set) var loadingInitialState = false
+
+    func startMonitoring() {
         MihomoNodeSwitcher.shared.attach(vm: self)
         SpaceTransition.shared.attach(vm: self)
         SpaceLaunchers.cleanupLegacyLaunchers()
-        refresh(force: true, mode: initialFullProbe ? .full : .light)
+        // Bind the first probe to the actual daemon and profile revisions. Otherwise
+        // their first replies invalidate a cold, multi-sample measurement in flight.
+        loadingInitialState = true
+        startGateWatch()
+        let rev = profileRevision, epoch = gateEpoch
+        Task.detached(priority: .userInitiated) {
+            let profiles = RustCoreBridge.fetchProfiles()
+            let gate = RustCoreBridge.fetchGateDaemonStatus()
+            await MainActor.run {
+                if rev == self.profileRevision, !self.isMutatingProfile, let profiles {
+                    self.profileStore = profiles
+                }
+                self.applyGateReply(gate, startedAt: epoch)
+                self.loadingInitialState = false
+                guard self.isPathSatisfied, !self.isSystemAsleep, !self.spaceTransitionActive else { return }
+                self.refresh(force: true, mode: .light, skipApiOverride: true)
+            }
+        }
         rescheduleTimer()
         runAutopilot()
         refreshPatrolPermissionStatus()
@@ -346,7 +365,7 @@ final class ShieldViewModel: ObservableObject {
                 self.auditDefensesImmediately()
                 self.runAutopilot()
                 if wasAsleep {
-                    self.beginNetworkSettling(probeDelayNs: 1_200_000_000, windowSeconds: 7.0)
+                    self.beginNetworkSettling()
                     self.checkForUpdatesIfStale(delaySeconds: 9.0)
                 } else {
                     self.refresh(force: true, mode: .light, resetPool: true)
@@ -398,7 +417,7 @@ final class ShieldViewModel: ObservableObject {
                     if !satisfied {
                         self.handleNetworkOffline()
                     } else {
-                        self.beginNetworkSettling(probeDelayNs: 1_500_000_000, windowSeconds: 7.0)
+                        self.beginNetworkSettling()
                         self.checkForUpdatesIfStale(delaySeconds: 8.0)
                     }
                 }
@@ -410,7 +429,7 @@ final class ShieldViewModel: ObservableObject {
         routeWatcher.start { [weak self] _ in
             Task { @MainActor in
                 guard let self, !self.isSystemAsleep, self.isPathSatisfied else { return }
-                self.beginNetworkSettling(probeDelayNs: 1_200_000_000, windowSeconds: 7.0)
+                self.beginNetworkSettling()
             }
         }
 
@@ -447,7 +466,6 @@ final class ShieldViewModel: ObservableObject {
             onRouteChanged: { [weak self] in Task { @MainActor in self?.beginExitVerification() } },
             onChange: { [weak self] _ in Task { @MainActor in self?.handleMihomoProxyChange() } }
         )
-        startGateWatch()
         rescheduleTimer()
     }
 
@@ -540,17 +558,15 @@ final class ShieldViewModel: ObservableObject {
         userInitiated: Bool = false,
         skipApiOverride: Bool? = nil
     ) {
-        let resolvedMode: TelemetryProbeMode = mode ?? (userInitiated ? .full : .light)
+        let request = TelemetryRequest(mode: mode ?? (userInitiated ? .full : .light),
+                                       resetPool: resetPool, userInitiated: userInitiated, skipApiOverride: skipApiOverride)
+        let resolvedMode = request.mode
         if isProbeInFlight {
             if force || userInitiated {
-                let mergedMode: TelemetryProbeMode = (pendingRefresh?.mode == .full || resolvedMode == .full) ? .full : .light
                 let alreadyReset = pendingRefresh?.resetPool ?? false
-                let mergedReset = alreadyReset || resetPool || userInitiated
-                let mergedUser = (pendingRefresh?.userInitiated ?? false) || userInitiated
-                let mergedSkip: Bool? = (mergedMode == .full || mergedUser) ? nil : (skipApiOverride ?? pendingRefresh?.skipApiOverride)
-                pendingRefresh = (mergedMode, mergedReset, mergedUser, mergedSkip)
-                if mergedReset && !alreadyReset { RustCoreBridge.preemptProbes() }
-                if mergedUser { isRefreshing = true }
+                pendingRefresh = request.merging(pendingRefresh)
+                if pendingRefresh?.resetPool == true && !alreadyReset { RustCoreBridge.preemptProbes() }
+                if userInitiated { isRefreshing = true }
             }
             return
         }
@@ -563,21 +579,21 @@ final class ShieldViewModel: ObservableObject {
         isProbeInFlight = true
         if userInitiated { isRefreshing = true }
         let apiFresh = snapshot.api_latency.warm_rtt_ms != nil && (snapshot.api_latency.sample_age_secs ?? 999) < 55
-        let skipApi: Bool = skipApiOverride ?? (
+        let skipApi: Bool = request.skipApiOverride ?? (
             resolvedMode == .light && !userInitiated
-                && (!snapshot.isSafe || (!isUIVisible && !resetPool && !snapshot.anyClaudeRunning && apiFresh))
+                && (!snapshot.isSafe || (!isUIVisible && !snapshot.anyClaudeRunning && apiFresh))
         )
         let priority: TaskPriority = (isUIVisible || force || userInitiated) ? .userInitiated : .utility
         Task.detached(priority: priority) {
-            let result = RustCoreBridge.fetchTelemetry(mode: resolvedMode, resetPool: resetPool || userInitiated, skipApi: skipApi)
+            let result = RustCoreBridge.fetchTelemetry(mode: resolvedMode, resetPool: request.resetPool, skipApi: skipApi)
             await MainActor.run {
                 self.isProbeInFlight = false
                 let valid = epoch == self.gateEpoch && profile == self.profileRevision && route == self.routeRevision
                     && self.isPathSatisfied && !self.isSystemAsleep
                 if let next = self.pendingRefresh {
-                    self.pendingRefresh = nil
                     if !next.userInitiated { self.isRefreshing = false }
                     if valid && !next.resetPool { self.applyTelemetryResult(result, startedAt: startedAt, skippedApi: skipApi) }
+                    self.pendingRefresh = nil
                     self.refresh(force: true, mode: next.mode, resetPool: next.resetPool, userInitiated: next.userInitiated, skipApiOverride: next.skipApiOverride)
                     return
                 }

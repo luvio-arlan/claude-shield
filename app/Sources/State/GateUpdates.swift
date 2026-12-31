@@ -1,5 +1,39 @@
 import Foundation
 
+enum TelemetryProbeMode: String, Sendable {
+    case light
+    case full
+}
+
+struct TelemetryRequest {
+    let mode: TelemetryProbeMode
+    let resetPool: Bool
+    let userInitiated: Bool
+    let skipApiOverride: Bool?
+
+    init(mode: TelemetryProbeMode, resetPool: Bool, userInitiated: Bool, skipApiOverride: Bool?) {
+        // Automatic route changes need fresh web, system and API evidence first.
+        // Only the optional RTT sampling is deferred.
+        let routeCheck = resetPool && !userInitiated
+        self.mode = routeCheck ? .light : mode
+        self.resetPool = resetPool || userInitiated
+        self.userInitiated = userInitiated
+        self.skipApiOverride = routeCheck ? true : skipApiOverride
+    }
+
+    // A new route supersedes pending measurements for the old route. A passive
+    // refresh cannot turn an urgent route check back into a latency burst.
+    func merging(_ previous: Self?) -> Self {
+        guard let previous else { return self }
+        if resetPool && !userInitiated && mode == .light { return self }
+        if previous.resetPool && !resetPool && !userInitiated { return previous }
+        let user = userInitiated || previous.userInitiated
+        let full = mode == .full || previous.mode == .full
+        return Self(mode: full ? .full : .light, resetPool: resetPool || previous.resetPool || user,
+                    userInitiated: user, skipApiOverride: full || user ? nil : skipApiOverride ?? previous.skipApiOverride)
+    }
+}
+
 struct LaunchCheckRevision: Equatable, Sendable {
     let profile: UInt64
     let route: UInt64

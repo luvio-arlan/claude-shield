@@ -31,7 +31,7 @@ extension ShieldViewModel {
 
     /// Enter a calm settling grace window after a Wi-Fi/route change or wake so transient handshakes
     /// do not flash red "出口异常" or spam toasts. The 0ms gate stays fail-closed throughout.
-    func beginNetworkSettling(probeDelayNs: UInt64, windowSeconds: TimeInterval = 7.0) {
+    func beginNetworkSettling(probeDelayNs: UInt64 = 150_000_000, windowSeconds: TimeInterval = 7.0) {
         guard !isSystemAsleep else { return }
         gateEpoch &+= 1
         if gateStatus?.isOpen == true && !spaceTransitionActive {
@@ -451,7 +451,7 @@ extension ShieldViewModel {
         graceRecheckTask?.cancel()
         graceRecheckTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 700_000_000)
-            guard !Task.isCancelled, let self, !self.isSystemAsleep, !self.snapshot.isSafe else { return }
+            guard !Task.isCancelled, let self, !self.isSystemAsleep, !self.isProbeInFlight, !self.snapshot.isSafe else { return }
             self.refresh(force: true, mode: .light, resetPool: true, userInitiated: false, skipApiOverride: true)
         }
     }

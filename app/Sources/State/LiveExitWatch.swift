@@ -334,11 +334,13 @@ extension ShieldViewModel {
             onStatusChange?(snapshot, purity)
             rescheduleTimer()
             if modeChanged {
-                scheduleGateProbe()
-                // A verified daemon recovery supersedes any pre-cut telemetry.
-                if status.isOpen, prev?.isClosedByGate == true, isPathSatisfied,
-                   !spaceTransitionActive, !MihomoNodeSwitcher.shared.isSwitching {
-                    refresh(force: true, mode: .light, resetPool: true, skipApiOverride: false)
+                // Startup owns its first check. A recovery needs one fresh route
+                // check, not a latency burst followed by a second reset.
+                if !loadingInitialState {
+                    if status.isOpen && prev?.isClosedByGate == true {
+                        pathDebounceTask?.cancel()
+                    }
+                    scheduleGateProbe()
                 }
                 return
             }

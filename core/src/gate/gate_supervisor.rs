@@ -553,7 +553,9 @@ pub fn spawn_gate_supervisor(
 
             let idle_kqueue = pump.is_some() && poll_interval >= Duration::from_secs(1)
                 && active_tunnels == 0 && !rt.anomaly().has_recent_claude_activity();
-            let sleep_for = if idle_kqueue { poll_interval.max(Duration::from_secs(4)) } else { poll_interval };
+            let sleep_for = if idle_kqueue { poll_interval.max(Duration::from_secs(4)) }
+                else if active_tunnels > 0 { poll_interval.min(Duration::from_millis(250)) }
+                else { poll_interval };
             tokio::select! {
                 _ = shutdown_rx.changed() => if *shutdown_rx.borrow() { break; },
                 _ = cuts.changed() => {}

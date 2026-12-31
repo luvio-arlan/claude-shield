@@ -68,16 +68,16 @@ async fn handle_telemetry_job(
     let (observed_ms, lease_epoch) = (current_unix_ms(), current_lease_epoch());
     let cfg_for_def = cfg.clone();
     let def_task = tokio::task::spawn_blocking(move || audit_local_defenses(&cfg_for_def));
-    let net = if light {
-        pool.probe_light_preemptible(&cfg, reset_pool, skip_api, preempt, mark).await
-    } else {
-        Some(pool.probe_full(&cfg, reset_pool).await)
-    };
+    let net = pool.telemetry_preemptible(&cfg, reset_pool, !light, skip_api, preempt, mark).await;
     let Some(net) = net else {
         let _ = reply.send(Some("{\"superseded\":true}".to_string()));
         return;
     };
     let defenses = def_task.await.unwrap_or_else(|_| audit_local_defenses(&cfg));
+    if preempt.mark() != mark {
+        let _ = reply.send(Some("{\"superseded\":true}".to_string()));
+        return;
+    }
     let payload = build_telemetry_payload(&cfg, net, defenses);
     let (sig, now) = (telemetry_cache_signature(&payload), Instant::now());
     let flush_cache = !light
@@ -143,6 +143,7 @@ async fn handle_launch_desktop_job(
 struct FfiEngine {
     tx: Mutex<Option<(tokio::sync::mpsc::Sender<EngineJob>, std::thread::JoinHandle<()>)>>,
     preempt: Arc<ProbePreempt>,
+    route_preempt: Arc<ProbePreempt>,
     stopping: std::sync::atomic::AtomicBool,
 }
 
@@ -152,6 +153,7 @@ impl FfiEngine {
         ENGINE.get_or_init(|| Self {
             tx: Mutex::new(None),
             preempt: Arc::new(ProbePreempt::default()),
+            route_preempt: Arc::new(ProbePreempt::default()),
             stopping: std::sync::atomic::AtomicBool::new(false),
         })
     }
@@ -167,6 +169,7 @@ impl FfiEngine {
 
         let (tx, mut rx) = tokio::sync::mpsc::channel::<EngineJob>(ENGINE_QUEUE_CAP);
         let preempt = Arc::clone(&self.preempt);
+        let route_preempt = Arc::clone(&self.route_preempt);
         let handle = std::thread::Builder::new()
             .name("claude-shield-core-rt".to_string())
             .spawn(move || {
@@ -185,7 +188,8 @@ impl FfiEngine {
                     while let Some(job) = rx.recv().await {
                         match job {
                             EngineJob::Telemetry { light, reset_pool, skip_api, mark, reply } => {
-                                handle_telemetry_job(&mut pool, &preempt, &mut last_cache_sig, &mut last_cache_written, light, reset_pool, skip_api, mark, reply).await;
+                                let cancel = if light && !reset_pool { &preempt } else { &route_preempt };
+                                handle_telemetry_job(&mut pool, cancel, &mut last_cache_sig, &mut last_cache_written, light, reset_pool, skip_api, mark, reply).await;
                             }
                             EngineJob::Gate { reset_pool, reply } => {
                                 let cfg = ShieldConfig::load_cached();
@@ -236,6 +240,7 @@ impl FfiEngine {
     fn shutdown(&self) {
         self.stopping.store(true, std::sync::atomic::Ordering::Release);
         self.preempt.fire();
+        self.route_preempt.fire();
         let taken = self.tx.lock().ok().and_then(|mut g| g.take());
         if let Some((tx, handle)) = taken {
             let _ = tx.try_send(EngineJob::Shutdown);
@@ -323,16 +328,20 @@ pub extern "C" fn claude_shield_telemetry_json(
         if reset_pool {
             engine.preempt.fire();
         }
-        let mark = engine.preempt.mark();
+        let mark = if light && !reset_pool { engine.preempt.mark() } else { engine.route_preempt.mark() };
         send_engine_job_json(|reply| EngineJob::Telemetry { light, reset_pool, skip_api, mark, reply })
     })
 }
 
-/// Supersede the routine light tick in flight (returns `{"superseded":true}`) so the urgent check
-/// the app is about to queue starts immediately. Never cancels reset/full probes or gate checks.
+/// Called when Swift queues a replacement probe. Ordinary gate requests only
+/// preempt background ticks, never a reset or manual recalibration.
 #[no_mangle]
 pub extern "C" fn claude_shield_preempt_probes() {
-    ffi_catch_unit(|| FfiEngine::global().preempt.fire());
+    ffi_catch_unit(|| {
+        let engine = FfiEngine::global();
+        engine.preempt.fire();
+        engine.route_preempt.fire();
+    });
 }
 
 /// Synchronous zero-fork local defense audit (< 1ms directly on caller's background thread).

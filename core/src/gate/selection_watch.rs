@@ -213,11 +213,11 @@ pub(crate) async fn watch(rt: Arc<GateRuntime>, home: std::path::PathBuf) {
                 }
                 previous = Some(current);
                 delay = if rt.active_tunnels() > 0 || std::time::Instant::now() < busy_until {
-                    Duration::from_millis(50)
+                    Duration::from_millis(40)
                 } else if !mode.is_open() {
-                    Duration::from_millis(200)
+                    Duration::from_millis(100)
                 } else {
-                    Duration::from_secs(1)
+                    Duration::from_millis(300)
                 };
             }
         }

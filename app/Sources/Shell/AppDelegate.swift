@@ -167,8 +167,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             self.dashboardController.show(viewModel: self.viewModel, section: section, isFirstRun: isFirstRun)
         }
 
-        let willShowConsole = RustCoreBridge.needsInitialSetup || !radarOnly
-        viewModel.startMonitoring(initialFullProbe: willShowConsole)
+        viewModel.startMonitoring()
         hasCompletedInitialLaunch = true
         if let req = spaceRequest, !RustCoreBridge.needsInitialSetup {
             SpaceTransition.shared.enter(id: req.id, then: req.then)

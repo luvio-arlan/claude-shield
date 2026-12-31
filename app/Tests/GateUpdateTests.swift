@@ -2,6 +2,15 @@ import Foundation
 
 @main struct GateUpdateTests {
     static func main() throws {
+        let urgent = TelemetryRequest(mode: .light, resetPool: true, userInitiated: false, skipApiOverride: true)
+        let manual = TelemetryRequest(mode: .full, resetPool: true, userInitiated: true, skipApiOverride: nil)
+        let tick = TelemetryRequest(mode: .light, resetPool: false, userInitiated: false, skipApiOverride: false)
+        let automatic = TelemetryRequest(mode: .full, resetPool: true, userInitiated: false, skipApiOverride: nil)
+        precondition(automatic.mode == .light && automatic.skipApiOverride == true)
+        precondition(manual.mode == .full && manual.skipApiOverride == nil)
+        let afterSwitch = tick.merging(urgent.merging(manual))
+        precondition(afterSwitch.mode == .light && afterSwitch.resetPool && afterSwitch.skipApiOverride == true)
+        precondition(!afterSwitch.userInitiated && manual.merging(tick).userInitiated)
         func launch(_ ok: Bool, warning: Bool = false, tun: String = "192.0.2.2", region: String = "US", edge: String? = "192.0.2.2") -> LaunchGuardContext {
             LaunchGuardContext(currentIP: "192.0.2.2", lastLaunchIP: nil, expectedIP: ok ? "192.0.2.2" : "192.0.2.1",
                                tunIP: tun, edgeIP: edge, gateOK: ok, gateError: ok ? nil : "出口不一致", claudeLoc: region,
