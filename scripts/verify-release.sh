@@ -51,6 +51,7 @@ check_bundle() {
 check_binary() {
   [[ -f "$1" && ! -L "$1" && -x "$1" && "$(lipo -archs "$1")" == arm64 ]]
   codesign --verify --strict "$1"
+  verify_build_paths "$1"
 }
 
 for folder in "$work/zip" "$volume"; do
@@ -64,4 +65,4 @@ for folder in "$work/zip" "$volume"; do
 done
 diff -qr "$work/zip/Claude Shield.app" "$volume/Claude Shield.app"
 [[ "$("$work/zip/Claude Shield.app/Contents/MacOS/claude-shield-core" --version)" == "claude-shield-core $version" ]]
-echo "Verified identical arm64 contents, signatures, versions, deployment targets and embedded core for the DMG and ZIP."
+echo "Verified matching DMG and ZIP contents, arm64, signatures, versions, deployment targets, build paths and embedded core."

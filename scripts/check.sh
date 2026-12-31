@@ -22,6 +22,7 @@ fi
   cargo clippy --locked --manifest-path "${REPO_ROOT}/core/Cargo.toml" --all-targets --quiet -- -D warnings
 
   echo "🧪 [3/6] Running Rust test suite..."
+  bash "${SCRIPT_DIR}/test-build-paths.sh"
   cargo test --locked --manifest-path "${REPO_ROOT}/core/Cargo.toml" --quiet
 
   if [[ -f "${REPO_ROOT}/mobile/core-ffi/Cargo.toml" ]]; then

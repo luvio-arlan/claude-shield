@@ -19,7 +19,7 @@ python3 scripts/sync-version.py --check
 
 - `audit` 联网读取 RustSec 公告，检查两份锁文件。缺少指定版本的 cargo-audit 时临时安装，结束后清理。
 - `test` 检查 Rust、Swift、Aegis、手机体检页和更新回滚。测试需要回环端口和系统启动标识。切换回归使用模拟端口。
-- `build` 包含完整测试、[体积预算](../perf/budget.json)和双包核验。产物在 `dist/`。清理命令 `clean` 会删除安装包和本地编译缓存。
+- `build` 运行完整测试和[体积预算](../perf/budget.json)检查。编译时替换构建目录，签名前和双包核验时检查三个可执行文件有无路径残留。产物在 `dist/`。`clean` 删除安装包和本地编译缓存。
 - `dev` 会替换本机应用、同步命令行并重启闸门。请先保存工作，重载后核对版本与线路。
 
 ## 正式发布

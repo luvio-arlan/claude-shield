@@ -22,13 +22,26 @@ AEGIS_FRAMEWORKS=(-framework Cocoa -framework SwiftUI -framework WebKit -framewo
 AEGIS_SHARED_SOURCES=("app/Sources/State/AppVersion.swift" "app/Sources/Design/ShieldPalette.swift" "app/Sources/Design/ShieldPrimitives.swift" "app/Sources/Design/ShieldButtons.swift" "app/Sources/Design/AegisEmblem.swift")
 AEGIS_BUNDLE_ID="com.local.claude.shield.aegis"
 
+# Remap at compile time, before static linking, digest stamping or signing.
+build_release_core() (
+  local flags
+  cd "${TOOLCHAIN_ROOT}/core" || return 1
+  flags="$(python3 "${TOOLCHAIN_ROOT}/scripts/build-paths.py" flags "${TOOLCHAIN_ROOT}")" || return 1
+  CARGO_ENCODED_RUSTFLAGS="${flags}" MACOSX_DEPLOYMENT_TARGET="${SHIELD_MIN_MACOS}" \
+    SHIELD_EXPECTED_TEAM_ID="${SHIELD_EXPECTED_TEAM_ID:-}" cargo build --locked --release --quiet
+)
+
+verify_build_paths() {
+  python3 "${TOOLCHAIN_ROOT}/scripts/build-paths.py" verify "${TOOLCHAIN_ROOT}" "$@"
+}
+
 # shield_swiftc -typecheck | shield_swiftc -Osize -o <out>   (links the Rust staticlib when -o is given)
 shield_swiftc() {
   local link=() extra=() sources=() src
   [[ " $* " == *" -O "* || " $* " == *" -Osize "* ]] && extra+=(-whole-module-optimization)
   if [[ " $* " == *" -o "* ]]; then
     link=("${CORE_STATICLIB}")
-    extra+=(-Xlinker -dead_strip)
+    extra+=(-Xlinker -dead_strip -file-prefix-map "${TOOLCHAIN_ROOT}=/build/claude-shield")
   fi
   while IFS= read -r src; do
     sources+=("${src}")
@@ -72,7 +85,7 @@ aegis_swiftc() {
   [[ " $* " == *" -O "* || " $* " == *" -Osize "* ]] && extra+=(-whole-module-optimization)
   if [[ " $* " == *" -o "* ]]; then
     link=("${CORE_STATICLIB}")
-    extra+=(-Xlinker -dead_strip)
+    extra+=(-Xlinker -dead_strip -file-prefix-map "${TOOLCHAIN_ROOT}=/build/claude-shield")
   fi
   for f in "${AEGIS_SHARED_SOURCES[@]}"; do shared+=("${TOOLCHAIN_ROOT}/${f}"); done
   swiftc "$@" ${extra[@]+"${extra[@]}"} -target "${TOOLCHAIN_ARCH}-apple-macos${AEGIS_MIN_MACOS}" \
@@ -250,6 +263,9 @@ assemble_shield_bundle() {
   (( failed == 0 )) || return 1
   strip -x "${app_dir}/Contents/MacOS/ClaudeShield" 2>/dev/null || true
   chmod +x "${app_dir}/Contents/MacOS/ClaudeShield"
+  verify_build_paths "${app_dir}/Contents/MacOS/ClaudeShield" \
+    "${app_dir}/Contents/MacOS/claude-shield-core" \
+    "${app_dir}/Contents/Helpers/Aegis.app/Contents/MacOS/Aegis" || return 1
   cp "${TOOLCHAIN_ROOT}/assets/cities/"city-*.heic "${app_dir}/Contents/Resources/"
   cp "${TOOLCHAIN_ROOT}/assets/guardian/"scene-*.jpg "${app_dir}/Contents/Resources/"
   build_icns "${TOOLCHAIN_ROOT}/assets/icon.png" "${app_dir}/Contents/Resources/app.icns"

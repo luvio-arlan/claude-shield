@@ -2,6 +2,17 @@
 
 All notable changes to Claude Shield are documented in this file.
 
+## [v13.1.1] - 2027-01-01
+
+- **隐藏构建机目录**。编译时把源文件路径中的用户目录、项目目录和依赖缓存位置替换为通用路径。签名前和打包后会检查主程序、核心与 Aegis，发现这些目录残留就停止发布。
+- **下载核验更清楚**。README 中的核验命令随版本同步，避免用旧版本号检查新包。
+- 包含 [v13.1.0 的防护与界面更新](https://github.com/luvio-arlan/claude-shield/releases/tag/v13.1.0)，涵盖网络变化后的重新核验、节点切换回退、通知隐私和手机体检确认。本补丁不改变已有空间和设置。
+
+### 升级提示
+- 支持 Apple Silicon Mac。主程序要求 macOS 13 及以上，Aegis 要求 macOS 14 及以上。请在升级后核验闸门和防火墙助手状态。
+- 当前为临时签名，未使用 Apple Developer ID 签名或公证。请按 [下载核验说明](https://github.com/luvio-arlan/claude-shield/blob/v13.1.1/README.md#下载核验) 手动核对 GitHub 来源证明与 SHA-256。
+- 手机体检使用局域网 HTTP 明文传输，只在可信网络使用。DNS、IPv6 或 WebRTC 结果不完整时，仍需核验。
+
 ## [v13.1.0] - 2027-01-01
 
 - **出口核验更严格**。切换网络、空间或节点时，旧探测结果不能重新放行已关闭的连接。代理失败时不再用系统地址填入绑定，时区查询不会改走直连。

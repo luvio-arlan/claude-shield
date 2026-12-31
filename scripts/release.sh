@@ -81,7 +81,7 @@ if [[ "$(git rev-parse HEAD)" != "$START_HEAD" || "$(git rev-parse --abbrev-ref 
   echo "❌ The current commit, branch or index changed during release." >&2
   exit 1
 fi
-git add -- VERSION CHANGELOG.md design/tokens.json app/Sources/State/AppVersion.swift \
+git add -- VERSION CHANGELOG.md README.md design/tokens.json app/Sources/State/AppVersion.swift \
     core/Cargo.toml core/Cargo.lock mobile/core-ffi/Cargo.toml mobile/core-ffi/Cargo.lock \
     mobile/android/app/build.gradle.kts mobile/ios/project.yml
 if ! git diff --quiet || [[ -n "$(git ls-files --others --exclude-standard)" ]]; then

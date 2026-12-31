@@ -46,7 +46,7 @@ if [[ -n "${SHIELD_SIGN_IDENTITY:-}" && -z "${TEAM_ID}" ]]; then
 fi
 
 echo "🦀 [1/4] Building native Rust core engine v${VERSION} (release, LTO + strip)..."
-(cd "${REPO_ROOT}/core" && SHIELD_EXPECTED_TEAM_ID="${TEAM_ID}" MACOSX_DEPLOYMENT_TARGET="${SHIELD_MIN_MACOS}" cargo build --locked --release --quiet)
+SHIELD_EXPECTED_TEAM_ID="${TEAM_ID}" build_release_core
 verify_core_min_macos strict
 
 echo "🦅 [2/4] Assembling Claude Shield.app (SwiftUI + static Rust FFI) + embedded Aegis.app (WebKit), signed (${SHIELD_SIGN_IDENTITY:-ad-hoc})..."
@@ -79,11 +79,16 @@ fi
 /usr/bin/ditto --norsrc "${APP_DIR}" "${DMG_STAGING}/${APP_NAME}"
 ln -s /Applications "${DMG_STAGING}/Applications"
 
-hdiutil create \
-  -volname "Claude Shield v${VERSION}" \
-  -srcfolder "${DMG_STAGING}" \
-  -ov -format ULMO \
-  "${DMG_OUT}" >/dev/null
+# Prefer the current image creator when it supports our format. Older Apple Silicon
+# builders still need hdiutil. A creation failure must stop the release on either path.
+if image_help="$(/usr/sbin/diskutil image create from --help 2>&1)" &&
+   [[ "${image_help}" == *"--volumeName"* && "${image_help}" == *"ULMO"* ]]; then
+  /usr/sbin/diskutil image create from --volumeName "Claude Shield v${VERSION}" \
+    --format ULMO "${DMG_STAGING}" "${DMG_OUT}" >/dev/null
+else
+  hdiutil create -volname "Claude Shield v${VERSION}" -srcfolder "${DMG_STAGING}" \
+    -format ULMO "${DMG_OUT}" >/dev/null
+fi
 
 if [[ -n "${SHIELD_SIGN_IDENTITY:-}" ]]; then
   codesign --force --timestamp --sign "${SHIELD_SIGN_IDENTITY}" "${DMG_OUT}"

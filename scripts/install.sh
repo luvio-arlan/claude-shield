@@ -46,8 +46,9 @@ mkdir -p "$HOME/.local/bin"
 CORE_BIN="$HOME/.local/bin/claude-shield-core"
 if command -v cargo >/dev/null 2>&1 && [[ -f "${REPO_ROOT}/core/Cargo.toml" ]]; then
   echo "🦀 Building native Rust core engine v${VERSION} (claude-shield-core)..."
-  (cd "${REPO_ROOT}/core" && MACOSX_DEPLOYMENT_TARGET="${SHIELD_MIN_MACOS}" cargo build --locked --release --quiet)
+  build_release_core
   verify_core_min_macos
+  verify_build_paths "${REPO_ROOT}/core/target/release/claude-shield-core"
   CORE_TMP="$(mktemp "${CORE_BIN}.tmp.XXXXXXXX")"
   cp "${REPO_ROOT}/core/target/release/claude-shield-core" "${CORE_TMP}"
   chmod 755 "${CORE_TMP}"
