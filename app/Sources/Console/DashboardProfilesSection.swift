@@ -25,9 +25,7 @@ extension ShieldDashboardView {
                         palette: palette
                     ) {
                         withAnimation(ShieldMotion.modalEase) {
-                            state.onboardingStep = 0
-                            state.setupReport = nil
-                            state.showOnboarding = true
+                            state.beginWizard(snapshot: vm.snapshot, profile: vm.profileStore?.activeProfile)
                         }
                     }
                 }

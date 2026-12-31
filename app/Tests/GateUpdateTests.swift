@@ -3,6 +3,7 @@ import Darwin
 
 @main struct GateUpdateTests {
     static func main() throws {
+        try SetupFormTests.run()
         precondition(CityScene.resolve(" Tokyo ").index == 12)
         precondition(CityScene.resolve("北京市").title == "北京")
         precondition(CityScene.resolve("Zürich").title == "苏黎世")

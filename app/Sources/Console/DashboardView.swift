@@ -76,8 +76,7 @@ struct ShieldDashboardView: View {
                     vm: vm,
                     onFinishToConsole: {
                         withAnimation(ShieldMotion.modalEase) {
-                            state.showOnboarding = false
-                            state.isFirstRun = false
+                            state.endWizard(snapshot: vm.snapshot, profile: vm.profileStore?.activeProfile)
                             nav.selectedSection = .radar
                         }
                         onApplied()

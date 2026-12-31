@@ -327,7 +327,7 @@ extension ShieldDashboardView {
                     guard !state.isSavingPreferences else { return }
                     let prev = state.enableDailyPatrol
                     state.enableDailyPatrol.toggle()
-                    state.applyPreferences(
+                    state.applyPreference(.dailyPatrol, enabled: state.enableDailyPatrol,
                         vm: vm,
                         toast: state.enableDailyPatrol ? "已开启每日 09:30 自动巡检" : "已关闭每日自动巡检"
                     ) {
@@ -395,7 +395,7 @@ extension ShieldDashboardView {
                 height: 30,
                 palette: palette
             ) {
-                state.applyPreferences(vm: vm, toast: "已重新注册每日 09:30 自动巡检")
+                state.applyPreference(.dailyPatrol, enabled: true, vm: vm, toast: "已重新注册每日 09:30 自动巡检")
             }
         case .ready:
             if perm.notifications == .notDetermined {
@@ -436,7 +436,7 @@ extension ShieldDashboardView {
                     guard !state.isSavingPreferences else { return }
                     let prev = state.hideOriginal
                     state.hideOriginal.toggle()
-                    state.applyPreferences(
+                    state.applyPreference(.hideOriginal, enabled: state.hideOriginal,
                         vm: vm,
                         toast: state.hideOriginal ? "已开启隐藏原版 Claude.app" : "已关闭自动隐藏原版"
                     ) {
@@ -639,7 +639,7 @@ extension ShieldDashboardView {
                     Text("向导与卸载")
                         .font(ShieldType.bodyMedium)
                         .foregroundColor(inkPrimary)
-                    Text("重新运行初始化向导，或一键还原全部系统改动")
+                    Text("重新配置当前空间，或卸载并恢复原有设置")
                         .font(ShieldType.captionRegular)
                         .foregroundColor(labelColor)
                 }
@@ -653,9 +653,7 @@ extension ShieldDashboardView {
 
                 ShieldSecondaryButton(title: "重新运行向导", icon: "sparkles", palette: palette) {
                     withAnimation(ShieldMotion.modalEase) {
-                        state.onboardingStep = 0
-                        state.setupReport = nil
-                        state.showOnboarding = true
+                        state.beginWizard(snapshot: vm.snapshot, profile: vm.profileStore?.activeProfile)
                     }
                 }
 

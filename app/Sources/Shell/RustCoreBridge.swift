@@ -46,7 +46,7 @@ enum RustCoreBridge {
     /// Fallback CLI path (the worker is down). A wedged child must never pin the calling thread —
     /// every caller waits on this — so it is terminated after `timeout` (SIGKILL 2s later) and the
     /// call reports "no answer" instead of a partial/fake result.
-    static func runCore(_ args: [String], timeout: TimeInterval = 90) -> Data? {
+    static func runCore(_ args: [String], timeout: TimeInterval = 90, input: Data? = nil) -> Data? {
         let bin = coreBinaryPath
         guard FileManager.default.isExecutableFile(atPath: bin) else { return nil }
         let task = Process()
@@ -58,10 +58,18 @@ enum RustCoreBridge {
         let lock = NSLock()
         var output = Data()
         var overflowed = false
+        let incoming = input.map { _ in Pipe() }
+        if let incoming { task.standardInput = incoming }
         task.standardOutput = pipe
         task.standardError = FileHandle.nullDevice
         task.terminationHandler = { _ in exited.signal() }
         do { try task.run() } catch { return nil }
+        if let input, let writer = incoming?.fileHandleForWriting {
+            DispatchQueue.global(qos: .userInitiated).async {
+                defer { try? writer.close() }
+                try? writer.write(contentsOf: input)
+            }
+        }
         DispatchQueue.global(qos: .utility).async {
             defer { drained.signal() }
             while let chunk = try? pipe.fileHandleForReading.read(upToCount: 16_384), !chunk.isEmpty {
@@ -82,8 +90,7 @@ enum RustCoreBridge {
             }
             return nil
         }
-        _ = drained.wait(timeout: .now() + 2)
-        guard task.terminationReason == .exit else { return nil }
+        guard drained.wait(timeout: .now() + 2) == .success, task.terminationReason == .exit else { return nil }
         lock.lock()
         let data = output
         let tooBig = overflowed
@@ -210,41 +217,10 @@ enum RustCoreBridge {
         return CoreWorkerClient.decode(DetectResultModel.self, from: data)
     }
 
-    static func runSetup(
-        ip: String,
-        port: Int,
-        tz: String,
-        hideOriginal: Bool,
-        autostart: Bool,
-        patrol: Bool,
-        enableProxyGate: Bool = true,
-        gateKeepAlive: Bool = true,
-        gateBlockTelemetry: Bool = true,
-        oauthBrowserMode: String? = nil,
-        appPath: String,
-        profileName: String? = nil
-    ) -> SetupReportModel? {
-        var args = [
-            "setup", "--json",
-            "--ip", ip.trimmingCharacters(in: .whitespacesAndNewlines),
-            "--port", String(port),
-            "--tz", tz.trimmingCharacters(in: .whitespacesAndNewlines),
-            "--app-path", appPath
-        ]
-        if let oauthMode = oauthBrowserMode?.trimmingCharacters(in: .whitespacesAndNewlines), !oauthMode.isEmpty {
-            args.append(contentsOf: ["--oauth-mode", oauthMode])
-        }
-        if let pName = profileName?.trimmingCharacters(in: .whitespacesAndNewlines), !pName.isEmpty {
-            args.append(contentsOf: ["--profile-name", pName])
-        }
-        if !hideOriginal { args.append("--no-hide") }
-        if !autostart { args.append("--no-autostart") }
-        if !patrol { args.append("--no-patrol") }
-        if !enableProxyGate { args.append("--no-gate") }
-        if !gateKeepAlive { args.append("--no-gate-keepalive") }
-        if !gateBlockTelemetry { args.append("--no-telemetry-block") }
-        // Setup installs LaunchAgents, syncs Aegis and verifies the gate: allow it real time.
-        guard let data = runCore(args, timeout: 300) else { return nil }
+    static func runSetup(_ form: some DesktopSetupRequest) -> SetupReportModel? {
+        // A setup can take several minutes. Keep its network and identity data out of process listings.
+        guard let input = try? JSONEncoder().encode(form), input.count <= 64 * 1024,
+              let data = runCore(["setup-app"], timeout: 300, input: input) else { return nil }
         return CoreWorkerClient.decode(SetupReportModel.self, from: data)
     }
 

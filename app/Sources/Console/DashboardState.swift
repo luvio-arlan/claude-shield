@@ -5,78 +5,7 @@ import QuartzCore
 
 // MARK: - Console Setup State & NSWindow Lifecycle Controller
 
-@MainActor
-final class SetupWizardState: ObservableObject {
-    @Published var isFirstRun: Bool
-    @Published var showOnboarding: Bool
-    @Published var onboardingStep: Int = 0
-    @Published var isDetecting: Bool = false
-    @Published var isApplying: Bool = false
-    @Published var applyStage: Int = 0
-    @Published var profileName: String = "主力身份"
-    @Published var expectedIP: String = ""
-    @Published var proxyPortText: String = "7897"
-    @Published var targetTZ: String = "America/Los_Angeles"
-    @Published var hideOriginal: Bool = true
-    @Published var enableAutostart: Bool = true
-    @Published var enableDailyPatrol: Bool = true
-    @Published var enableSystemPfGuard: Bool = true
-    @Published var pfActivatedOK: Bool = false
-    @Published var pfActivationMessage: String?
-    @Published var detectedInfo: DetectResultModel?
-    @Published var setupReport: SetupReportModel?
-    @Published var errorMessage: String?
-
-    private var lastSyncedIP: String
-    private var lastSyncedPort: String
-    private var lastSyncedTZ: String
-
-    init(isFirstRun: Bool, currentSnapshot: TelemetrySnapshot) {
-        self.isFirstRun = isFirstRun
-        self.showOnboarding = isFirstRun
-        let initIP = (currentSnapshot.expected_ip != "未配置" && currentSnapshot.expected_ip != "检测中...")
-            ? currentSnapshot.expected_ip
-            : ""
-        let initPort = String(currentSnapshot.proxy_port)
-        let initTZ = currentSnapshot.target_tz
-        self.expectedIP = initIP
-        self.proxyPortText = initPort
-        self.targetTZ = initTZ
-        self.lastSyncedIP = initIP
-        self.lastSyncedPort = initPort
-        self.lastSyncedTZ = initTZ
-        self.hideOriginal = isFirstRun ? true : currentSnapshot.defenses.hideOriginalPreference
-        self.enableAutostart = isFirstRun ? true : currentSnapshot.defenses.login_item_enabled
-        self.enableDailyPatrol = isFirstRun ? true : currentSnapshot.defenses.daily_patrol_enabled
-    }
-
-    func syncFromSnapshot(_ snapshot: TelemetrySnapshot) {
-        guard !isApplying && !isDetecting && !isSavingPreferences else { return }
-        if !isFirstRun {
-            if snapshot.expected_ip != "未配置" && snapshot.expected_ip != "检测中..." {
-                if (expectedIP.isEmpty || expectedIP == lastSyncedIP) && expectedIP != snapshot.expected_ip {
-                    expectedIP = snapshot.expected_ip
-                }
-                lastSyncedIP = snapshot.expected_ip
-            }
-            let snapPort = String(snapshot.proxy_port)
-            if proxyPortText == lastSyncedPort && proxyPortText != snapPort {
-                proxyPortText = snapPort
-            }
-            lastSyncedPort = snapPort
-            if targetTZ == lastSyncedTZ && targetTZ != snapshot.target_tz {
-                targetTZ = snapshot.target_tz
-            }
-            lastSyncedTZ = snapshot.target_tz
-            let nextHide = snapshot.defenses.hideOriginalPreference
-            if hideOriginal != nextHide { hideOriginal = nextHide }
-            let nextAuto = snapshot.defenses.login_item_enabled
-            if enableAutostart != nextAuto { enableAutostart = nextAuto }
-            let nextPatrol = snapshot.defenses.daily_patrol_enabled
-            if enableDailyPatrol != nextPatrol { enableDailyPatrol = nextPatrol }
-        }
-    }
-
+extension SetupWizardState {
     func applyOnboarding(vm: ShieldViewModel) {
         guard !isApplying, validateNetworkStep() else { return }
         let ip = expectedIP.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -85,11 +14,17 @@ final class SetupWizardState: ObservableObject {
         let appPath = Bundle.main.bundleURL.pathExtension == "app"
             ? Bundle.main.bundleURL.path
             : "/Applications/Claude Shield.app"
-        let hideOrig = hideOriginal
-        let autoStart = enableAutostart
-        let patrol = enableDailyPatrol
+        guard !vm.spaceTransitionActive && !vm.isMutatingProfile else {
+            errorMessage = "身份空间正在变更，请稍后再保存。"
+            return
+        }
         let wantPf = enableSystemPfGuard
-        let pName = profileName
+        let form = SetupRequest(
+            expected_ip: ip, proxy_port: port, target_tz: tz, hide_original: hideOriginal,
+            enable_autostart: enableAutostart, enable_daily_patrol: enableDailyPatrol,
+            app_bundle_path: appPath, profile_name: profileName.trimmingCharacters(in: .whitespacesAndNewlines),
+            original: originalProfile
+        )
 
         isApplying = true
         applyStage = 0
@@ -97,16 +32,7 @@ final class SetupWizardState: ObservableObject {
         pfActivationMessage = nil
 
         Task.detached(priority: .userInitiated) {
-            let report = RustCoreBridge.runSetup(
-                ip: ip,
-                port: port,
-                tz: tz,
-                hideOriginal: hideOrig,
-                autostart: autoStart,
-                patrol: patrol,
-                appPath: appPath,
-                profileName: pName
-            )
+            let report = RustCoreBridge.runSetup(form)
             guard let report, report.ok else {
                 await MainActor.run {
                     self.isApplying = false
@@ -123,7 +49,7 @@ final class SetupWizardState: ObservableObject {
                 let pfRes = RustCoreBridge.togglePfGuardPrivileged(enable: true, proxyPort: port)
                 pfMsg = pfRes.message
             } else {
-                pfMsg = "你选择暂不开启系统级防泄露"
+                pfMsg = "保留现有防火墙设置"
             }
 
             await MainActor.run { self.applyStage = 2 }
@@ -137,6 +63,9 @@ final class SetupWizardState: ObservableObject {
                 self.isApplying = false
                 self.isFirstRun = false
                 self.setupReport = report
+                self.expectedIP = report.expected_ip
+                self.proxyPortText = String(report.proxy_port)
+                self.targetTZ = report.target_tz
                 self.pfActivatedOK = freshPf?.isVerified == true
                 self.pfActivationMessage = finalPfMsg
                 vm.pfStatus = freshPf
@@ -145,53 +74,30 @@ final class SetupWizardState: ObservableObject {
                 // A default browser change requires a separate, visible choice on the completion page.
                 vm.refreshSystemURLRouterStatus()
                 vm.ensureConfigWatchers()
+                vm.scheduleRouteAudit()
                 vm.refresh(force: true, mode: .full, resetPool: true)
-                vm.refreshPurity(silent: true)
                 self.onboardingStep = 4
             }
         }
     }
 
-    @Published private(set) var isSavingPreferences = false
-
     /// Instant-apply preference toggle from 「系统设置」 without hijacking the view or changing exit IP.
-    func applyPreferences(vm: ShieldViewModel, toast: String, onFailure: (() -> Void)? = nil) {
-        guard !isSavingPreferences else {
+    func applyPreference(_ key: PreferenceRequest.Key, enabled: Bool, vm: ShieldViewModel, toast: String, onFailure: (() -> Void)? = nil) {
+        guard !isSavingPreferences && !isApplying && !showOnboarding && !vm.spaceTransitionActive && !vm.isMutatingProfile else {
             onFailure?()
             return
         }
-        let active = vm.profileStore?.activeProfile
-        let ip = (active?.expected_ip ?? expectedIP).trimmingCharacters(in: .whitespacesAndNewlines)
-        let tz = (active?.target_tz ?? targetTZ).trimmingCharacters(in: .whitespacesAndNewlines)
-        let port = active?.proxy_port ?? (Int(proxyPortText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 7897)
-        guard !ip.isEmpty, ip != "未配置", Self.isValidIPAddress(ip), !tz.isEmpty, (0...65535).contains(port) else {
+        guard let active = vm.profileStore?.activeProfile,
+              Self.isValidIPAddress(active.expected_ip), !active.target_tz.isEmpty,
+              (0...65535).contains(active.proxy_port) else {
             onFailure?()
-            vm.showToast("请先在「身份空间」配置有效的出口 IP")
+            vm.showToast("当前空间尚未就绪，请在「身份空间」核对出口后重试")
             return
         }
-        let appPath = Bundle.main.bundleURL.pathExtension == "app"
-            ? Bundle.main.bundleURL.path
-            : "/Applications/Claude Shield.app"
-        let hideOrig = hideOriginal
-        let autoStart = vm.loginAutoStart
-        let patrol = enableDailyPatrol
-        let blockTelemetry = vm.gateStatus?.telemetry_block_enabled ?? true
+        let form = PreferenceRequest(preference: key, enabled: enabled, original: active)
         isSavingPreferences = true
-
         Task.detached(priority: .userInitiated) {
-            let keepAlive = RustCoreBridge.isGateKeepAliveEnabled()
-            let report = RustCoreBridge.runSetup(
-                ip: ip,
-                port: port,
-                tz: tz,
-                hideOriginal: hideOrig,
-                autostart: autoStart,
-                patrol: patrol,
-                gateKeepAlive: keepAlive,
-                gateBlockTelemetry: blockTelemetry,
-                oauthBrowserMode: nil,
-                appPath: appPath
-            )
+            let report = RustCoreBridge.runSetup(form)
             await MainActor.run {
                 self.isSavingPreferences = false
                 if let report, report.ok {
@@ -350,10 +256,7 @@ final class ShieldDashboardWindowController: NSObject, NSWindowDelegate {
 
         if let existing = window, boundViewModel === viewModel {
             if isFirstRun {
-                wizardState?.isFirstRun = true
-                wizardState?.showOnboarding = true
-                wizardState?.onboardingStep = 0
-                wizardState?.setupReport = nil
+                wizardState?.beginWizard(snapshot: viewModel.snapshot, profile: viewModel.profileStore?.activeProfile, firstRun: true)
             }
             wizardState?.syncFromSnapshot(viewModel.snapshot)
             existing.suppressAutoFocusUntil = Date().addingTimeInterval(0.18)

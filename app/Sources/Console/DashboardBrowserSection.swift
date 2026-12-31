@@ -157,9 +157,7 @@ extension ShieldDashboardView {
                     case .install: vm.runAutopilot()
                     case .setup:
                         withAnimation(ShieldMotion.modalEase) {
-                            self.state.onboardingStep = 0
-                            self.state.setupReport = nil
-                            self.state.showOnboarding = true
+                            self.state.beginWizard(snapshot: vm.snapshot, profile: vm.profileStore?.activeProfile)
                         }
                     }
                 }

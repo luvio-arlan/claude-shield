@@ -64,6 +64,8 @@ shield_gate_tests() (
     "${TOOLCHAIN_ROOT}/app/Sources/State/ProtectionReadiness.swift" \
     "${TOOLCHAIN_ROOT}/app/Sources/State/PatrolNotice.swift" \
     "${TOOLCHAIN_ROOT}/app/Sources/State/DiagnosticsSummary.swift" \
+    "${TOOLCHAIN_ROOT}/app/Sources/State/SetupWizardState.swift" \
+    "${TOOLCHAIN_ROOT}/app/Tests/SetupFormTests.swift" \
     "${TOOLCHAIN_ROOT}/app/Tests/GateUpdateTests.swift" -o "${tmp_gate}/gate-tests"
   "${tmp_gate}/gate-tests"
   swiftc -target "${TOOLCHAIN_ARCH}-apple-macos${SHIELD_MIN_MACOS}" \

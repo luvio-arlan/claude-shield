@@ -28,7 +28,7 @@ use claude_shield_core::pf_guard::{
 use claude_shield_core::probe::{full_telemetry_probe, light_telemetry_probe};
 use claude_shield_core::proxy_gate::run_gate_daemon;
 use claude_shield_core::purity::run_purity_audit;
-use claude_shield_core::setup::{run_setup, SetupOptions};
+use claude_shield_core::setup::run_setup;
 use claude_shield_core::uninstall::run_uninstall;
 use claude_shield_core::worker;
 use claude_shield_core::{build_telemetry_payload, verify_gate as evaluate_gate};
@@ -172,37 +172,16 @@ async fn main() {
                 );
             }
         }
+        #[cfg(target_os = "macos")]
+        "setup-app" => {
+            let report = claude_shield_core::setup::run_app_setup(&cfg, std::io::stdin().lock());
+            println!("{}", serde_json::to_string(&report).unwrap_or_default());
+        }
         "setup" => {
-            let ip = arg_value(&args, "--ip").unwrap_or_else(|| cfg.expected_ip.clone());
-            let port = upstream_arg(&args).unwrap_or(cfg.proxy_port);
-            let tz = arg_value(&args, "--tz").unwrap_or_else(|| cfg.target_tz.clone());
-            let hide_original = !args.iter().any(|a| a == "--no-hide");
-            let enable_autostart = !args.iter().any(|a| a == "--no-autostart");
-            let enable_daily_patrol = !args.iter().any(|a| a == "--no-patrol");
-            let enable_proxy_gate = !args.iter().any(|a| a == "--no-gate");
-            let gate_keep_alive = !args.iter().any(|a| a == "--no-gate-keepalive");
-            let gate_block_telemetry = !args.iter().any(|a| a == "--no-telemetry-block");
-            let oauth_browser_mode = arg_value(&args, "--oauth-mode")
-                .unwrap_or_else(|| cfg.oauth_browser_mode.clone());
-            let app_bundle_path = arg_value(&args, "--app-path")
-                .unwrap_or_else(|| "/Applications/Claude Shield.app".to_string());
-            let install_aegis = !args.iter().any(|a| a == "--no-aegis");
-            let profile_name = arg_value(&args, "--profile-name");
-            let opts = SetupOptions {
-                expected_ip: ip,
-                proxy_port: port,
-                target_tz: tz,
-                hide_original,
-                enable_autostart,
-                enable_daily_patrol,
-                enable_proxy_gate,
-                gate_keep_alive,
-                gate_block_telemetry,
-                oauth_browser_mode,
-                app_bundle_path,
-                install_aegis,
-                profile_name,
-            };
+            let opts = cli_args::setup_options(&cfg, &args[2..]).unwrap_or_else(|error| {
+                eprintln!("{error}");
+                std::process::exit(2);
+            });
             let report = run_setup(&cfg, &opts);
             if json_mode {
                 println!("{}", serde_json::to_string(&report).unwrap_or_default());

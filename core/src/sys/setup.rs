@@ -6,12 +6,18 @@ use crate::detect::{find_real_claude_cli, is_shield_managed_wrapper};
 #[cfg(unix)]
 use crate::gate_ipc::{install_gate_launch_agent, remove_gate_launch_agent};
 #[cfg(unix)]
-use crate::guard::{current_uid, hide_original_claude_app};
+use crate::guard::hide_original_claude_app;
 #[cfg(unix)]
-use crate::profiles::sync_primary_on_setup;
+#[path = "setup_agents.rs"]
+mod agents;
+#[cfg(unix)] use agents::{install_launch_agent, set_daily_patrol};
+#[cfg(unix)]
+#[path = "setup_request.rs"]
+mod request;
+#[cfg(unix)] pub use request::run_app_setup;
 #[cfg(unix)]
 pub(crate) use crate::setup_scripts::OAUTH_INTERCEPTOR_SCRIPT;
-#[cfg(unix)] use crate::setup_scripts::{render_cli_wrapper, render_guard_sh, render_patrol_plist, render_radar_plist};
+#[cfg(unix)] use crate::setup_scripts::{render_cli_wrapper, render_guard_sh, render_radar_plist};
 #[cfg(unix)]
 use crate::uninstall::remove_launch_agent;
 use serde::{Deserialize, Serialize};
@@ -19,7 +25,6 @@ use std::fs;
 use std::net::IpAddr;
 #[cfg(unix)] use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-#[cfg(unix)] use std::process::{Command, Stdio};
 
 #[derive(Debug, Clone)]
 pub struct SetupOptions {
@@ -119,6 +124,10 @@ pub fn validate_tz_input(raw: &str) -> Result<String, String> {
     {
         return Err(format!("目标时区格式无效: {}", trimmed));
     }
+    #[cfg(target_os = "macos")]
+    if jiff::tz::TimeZone::get(trimmed).is_err() {
+        return Err("无法识别目标时区，请使用例如 America/Los_Angeles 的时区名称。".into());
+    }
     Ok(trimmed.to_string())
 }
 
@@ -187,20 +196,13 @@ pub(crate) fn ensure_shell_path_block(rc_path: &Path) -> Option<String> {
     }
 }
 
-#[cfg(unix)] fn install_launch_agent(cfg: &ShieldConfig, plist_path: &Path, content: &str) -> bool {
-    if crate::fs_atomic::write_atomic(plist_path, content.as_bytes(), 0o644).is_err() {
-        return false;
-    }
-    if !crate::aegis_install::is_real_home(cfg) {
-        return true;
-    }
-    let gui = format!("gui/{}", current_uid());
-    let _ = Command::new("/bin/launchctl").arg("bootout").arg(&gui).arg(plist_path).stdout(Stdio::null()).stderr(Stdio::null()).status();
-    Command::new("/bin/launchctl").arg("bootstrap").arg(&gui).arg(plist_path).stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
-}
-
 #[cfg(windows)] pub use crate::platform::windows::setup_win::run_setup;
 #[cfg(unix)] pub fn run_setup(cfg: &ShieldConfig, opts: &SetupOptions) -> SetupReport {
+    request::with_route(cfg, |fresh, original| Ok(deploy(fresh, opts, original)))
+}
+
+#[cfg(unix)]
+fn deploy(cfg: &ShieldConfig, opts: &SetupOptions, original: &crate::profiles::IdentityProfile) -> SetupReport {
     let mut actions = Vec::new();
     let mut warnings = Vec::new();
 
@@ -246,25 +248,8 @@ pub(crate) fn ensure_shell_path_block(rc_path: &Path) -> Option<String> {
     let clean_oauth_mode = if opts.oauth_browser_mode == "clipboard" { "clipboard" } else { "aegis" };
 
     let _ = crate::shield_events::ensure_guard_since(cfg);
-    for (file, body) in [
-        ("expected_ip", format!("{}\n", clean_ip)),
-        ("proxy_port", format!("{}\n", opts.proxy_port)),
-        ("gate_port", format!("{}\n", gate_port)),
-        ("gate_enabled", (if opts.enable_proxy_gate { "1\n" } else { "0\n" }).to_string()),
-        ("gate_keep_alive", (if opts.gate_keep_alive { "1\n" } else { "0\n" }).to_string()),
-        ("gate_block_telemetry", (if opts.gate_block_telemetry { "1\n" } else { "0\n" }).to_string()),
-        ("oauth_browser_mode", format!("{}\n", clean_oauth_mode)),
-        ("target_tz", format!("{}\n", clean_tz)),
-        ("hide_original", (if opts.hide_original { "1\n" } else { "0\n" }).to_string()),
-        ("setup_complete", "1\n".to_string()),
-    ] {
-        if let Err(e) = crate::fs_atomic::write_atomic(&config_dir.join(file), body.as_bytes(), 0o600) {
-            warnings.push(format!("写入配置 {} 失败: {}", file, e));
-            return SetupReport { ok: false, actions, warnings, expected_ip: clean_ip, proxy_port: opts.proxy_port, target_tz: clean_tz };
-        }
-    }
-    if !sync_primary_on_setup(cfg, &clean_ip, opts.proxy_port, &clean_tz, opts.profile_name.as_deref()) {
-        warnings.push("无法更新身份空间，请检查空间配置文件".into());
+    if let Err(e) = crate::profiles::commit::save_setup(cfg, opts, &clean_ip, &clean_tz, gate_port, clean_oauth_mode, original) {
+        warnings.push(e);
         return SetupReport { ok: false, actions, warnings, expected_ip: clean_ip, proxy_port: opts.proxy_port, target_tz: clean_tz };
     }
     actions.push(format!(
@@ -308,10 +293,12 @@ pub(crate) fn ensure_shell_path_block(rc_path: &Path) -> Option<String> {
         } else {
             "已部署 Claude 登录拦截（未启用接管时不复制授权链接）".to_string()
         });
+    } else {
+        warnings.push("未能写入登录拦截脚本，请检查 ~/.local/lib 的权限。".into());
     }
 
     let guard_sh = render_guard_sh(&clean_ip, opts.proxy_port, gate_port, &clean_tz);
-    let _ = write_executable(&local_bin.join("claude-guard.sh"), &guard_sh);
+    if let Err(e) = write_executable(&local_bin.join("claude-guard.sh"), &guard_sh) { warnings.push(e); }
 
     let backup_meta_path = backup_dir.join("meta.json");
     let (mut backup_meta, meta_corrupt) = match fs::read(&backup_meta_path) {
@@ -355,10 +342,12 @@ pub(crate) fn ensure_shell_path_block(rc_path: &Path) -> Option<String> {
     let cli_wrapper = render_cli_wrapper(&real_claude);
     if write_executable(&claude_bin_path, &cli_wrapper).is_ok() {
         actions.push("已部署 Claude Code CLI 代理门禁与 IPv4-Only/时区/语言硬绑定".to_string());
+    } else {
+        warnings.push("命令行入口未能正确安装，请先检查 ~/.local/bin 的权限，暂勿启动 Claude Code。".into());
     }
 
     let desktop_safe = "#!/usr/bin/env bash\n# Claude Shield Managed Wrapper\nset -euo pipefail\nexec \"$HOME/.local/bin/claude-shield-core\" launch-desktop \"$@\"\n";
-    let _ = write_executable(&local_bin.join("claude-desktop-safe"), desktop_safe);
+    if let Err(e) = write_executable(&local_bin.join("claude-desktop-safe"), desktop_safe) { warnings.push(e); }
 
     for always_rc in [".zshrc", ".zshenv"] {
         if let Some(msg) = ensure_shell_path_block(&home.join(always_rc)) { actions.push(msg); }
@@ -436,6 +425,8 @@ pub(crate) fn ensure_shell_path_block(rc_path: &Path) -> Option<String> {
                     "已部署 0ms 本地安全闸门常驻守护 (127.0.0.1:{} -> :{} · 退出 UI 不断线)",
                     gate_port, opts.proxy_port
                 ));
+            } else {
+                warnings.push("未能注册常驻闸门，请检查登录项权限，并在控制台重新核验。".into());
             }
         } else {
             remove_gate_launch_agent(&updated_cfg);
@@ -480,18 +471,9 @@ pub(crate) fn ensure_shell_path_block(rc_path: &Path) -> Option<String> {
         remove_launch_agent(&updated_cfg, &radar_plist);
     }
 
-    let patrol_plist = agents_dir.join("com.local.claude.shield.patrol.plist");
-    if opts.enable_daily_patrol {
-        let log_path = config_dir.join("patrol.log").display().to_string();
-        let core_path = core_dst.display().to_string();
-        let patrol_xml = render_patrol_plist(&core_path, &log_path);
-        if install_launch_agent(&updated_cfg, &patrol_plist, &patrol_xml) {
-            actions.push("已开启每日 09:30 自动 IP 纯净度巡检".to_string());
-        } else {
-            warnings.push("未能注册每日定时巡检 LaunchAgent".to_string());
-        }
-    } else {
-        remove_launch_agent(&updated_cfg, &patrol_plist);
+    match set_daily_patrol(&updated_cfg, opts.enable_daily_patrol) {
+        Ok(action) => actions.push(action),
+        Err(err) => warnings.push(err),
     }
 
     SetupReport {
@@ -584,6 +566,12 @@ mod tests {
         assert_eq!(validate_tz_input(" America/Los_Angeles ").as_deref(), Ok("America/Los_Angeles"));
         assert!(validate_tz_input("../etc/passwd").is_err());
         assert!(validate_tz_input("Asia/Shanghai$(id)").is_err());
+        #[cfg(target_os = "macos")]
+        {
+            assert!(validate_tz_input("Etc/GMT+8").is_ok());
+            assert!(validate_tz_input("UTC").is_ok());
+            assert!(validate_tz_input("Not/A_Time_Zone").is_err());
+        }
         assert_eq!(xml_escape("/Applications/A & B's.app"), "/Applications/A &amp; B&apos;s.app");
     }
 

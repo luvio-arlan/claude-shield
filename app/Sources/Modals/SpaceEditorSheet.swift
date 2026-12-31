@@ -706,8 +706,8 @@ struct SpaceEditorSheet: View {
             return
         }
         let tz = draftTZ.value.trimmingCharacters(in: .whitespacesAndNewlines)
-        if tz.isEmpty {
-            setSaveError("请填写目标时区（例如 America/Los_Angeles）")
+        if !SetupWizardState.isValidTimezone(tz) {
+            setSaveError("请输入系统能识别的时区，例如 America/Los_Angeles。")
             return
         }
         if needsMeasure || effectiveNode.map({ !availableNodes.contains($0) }) == true {
