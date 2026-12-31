@@ -95,32 +95,30 @@ aegis_swiftc() {
 
 # build_icns <src.png> <out.icns>
 build_icns() (
-  local src_png="$1" out_icns="$2" tmp_dir iconset sz sz2 src
+  local src_png="$1" out_icns="$2" tmp_dir sz
   tmp_dir="$(mktemp -d)" || return 1
   trap 'rm -rf "${tmp_dir}"' EXIT
-  iconset="${tmp_dir}/AppIcon.iconset"
-  mkdir -p "${iconset}"
-  for sz in 16 32 128 256 512; do
-    sips -z "${sz}" "${sz}" "${src_png}" --out "${iconset}/icon_${sz}x${sz}.png" >/dev/null 2>&1 || return 1
-    sz2=$((sz * 2))
-    sips -z "${sz2}" "${sz2}" "${src_png}" --out "${iconset}/icon_${sz}x${sz}@2x.png" >/dev/null 2>&1 || return 1
+  # Generate each smaller raster once. Re-encoding the 1024 px originals adds hundreds
+  # of KiB to the ZIP. ICNS can carry the original PNG bytes in its Retina slots.
+  cp "${src_png}" "${tmp_dir}/1024.png" || return 1
+  for sz in 16 32 64 128 256 512; do
+    sips -z "${sz}" "${sz}" "${src_png}" --out "${tmp_dir}/${sz}.png" >/dev/null 2>&1 || return 1
   done
-  if ! iconutil -c icns "${iconset}" -o "${out_icns}"; then
-    # Some restricted macOS sessions can decode ICNS but cannot run its encoder.
-    # Package the same ten PNGs losslessly, then require Apple's decoder to read every size.
-    echo "iconutil encoder unavailable, verifying a PNG-backed ICNS instead" >&2
-    /usr/bin/perl - "${iconset}" "${tmp_dir}/packed.icns" <<'PERL'
+  /usr/bin/perl - "${tmp_dir}" "${tmp_dir}/packed.icns" <<'PERL' || return 1
 use strict;
 use warnings;
 my ($dir, $out) = @ARGV;
 my $body = "";
 my @types = qw(icp4 ic11 icp5 ic12 ic07 ic13 ic08 ic14 ic09 ic10);
 for my $size (16, 32, 128, 256, 512) {
-  for my $suffix ("", "\@2x") {
-    my $path = "$dir/icon_${size}x$size$suffix.png";
+  for my $pixels ($size, $size * 2) {
+    my $path = "$dir/$pixels.png";
     open my $file, "<:raw", $path or die "$path: $!";
     local $/;
     my $png = <$file>;
+    my ($width, $height) = unpack("x16NN", $png);
+    die "Expected a ${pixels}px square PNG" unless
+        substr($png, 0, 8) eq "\x89PNG\r\n\x1a\n" && $width == $pixels && $height == $pixels;
     $body .= pack("a4N", shift @types, length($png) + 8) . $png;
   }
 }
@@ -128,12 +126,13 @@ open my $file, ">:raw", $out or die "$out: $!";
 print $file pack("a4N", "icns", length($body) + 8), $body or die $!;
 close $file or die $!;
 PERL
-    iconutil -c iconset "${tmp_dir}/packed.icns" -o "${tmp_dir}/decoded.iconset" || return 1
-    for src in "${iconset}"/*.png; do
-      [[ -s "${tmp_dir}/decoded.iconset/${src##*/}" ]] || return 1
-    done
-    mv -f "${tmp_dir}/packed.icns" "${out_icns}"
-  fi
+  # Require Apple's decoder to recover all ten logical size / scale combinations.
+  iconutil -c iconset "${tmp_dir}/packed.icns" -o "${tmp_dir}/decoded.iconset" || return 1
+  for sz in 16 32 128 256 512; do
+    [[ -s "${tmp_dir}/decoded.iconset/icon_${sz}x${sz}.png" &&
+       -s "${tmp_dir}/decoded.iconset/icon_${sz}x${sz}@2x.png" ]] || return 1
+  done
+  mv -f "${tmp_dir}/packed.icns" "${out_icns}"
 )
 
 # write_shield_info_plist <Claude Shield.app> <version> <icon file name>

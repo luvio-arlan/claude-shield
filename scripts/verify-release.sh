@@ -35,8 +35,9 @@ mounted=1
 [[ "$(readlink "$volume/Applications")" == /Applications ]]
 
 check_bundle() {
-  local app="$1" id="$2" executable="$3" minimum="$4"
+  local app="$1" id="$2" executable="$3" minimum="$4" icon="$5" artwork="$6"
   local plist="$app/Contents/Info.plist"
+  local resource="$app/Contents/Resources/$icon"
   [[ -d "$app" && ! -L "$app" && -f "$plist" && ! -L "$plist" ]]
   for key in CFBundleShortVersionString CFBundleVersion; do
     [[ "$(plutil -extract "$key" raw "$plist")" == "$version" ]]
@@ -44,6 +45,15 @@ check_bundle() {
   [[ "$(plutil -extract CFBundleIdentifier raw "$plist")" == "$id" ]]
   [[ "$(plutil -extract CFBundleExecutable raw "$plist")" == "$executable" ]]
   [[ "$(plutil -extract LSMinimumSystemVersion raw "$plist")" == "$minimum" ]]
+  [[ "$(plutil -extract CFBundleIconFile raw "$plist")" == "$icon" && -f "$resource" && ! -L "$resource" ]]
+  # The full-resolution Retina entry must contain the source artwork without re-encoding.
+  python3 - "$resource" "$TOOLCHAIN_ROOT/assets/$artwork" <<'PY'
+from pathlib import Path
+import struct, sys
+container, png = (Path(arg).read_bytes() for arg in sys.argv[1:])
+if b"ic10" + struct.pack(">I", len(png) + 8) + png not in container:
+    sys.exit(f"Incorrect full-size artwork in {Path(sys.argv[1]).name}")
+PY
   codesign --verify --deep --strict "$app"
   check_binary "$app/Contents/MacOS/$executable"
 }
@@ -56,8 +66,8 @@ check_binary() {
 
 for folder in "$work/zip" "$volume"; do
   app="$folder/Claude Shield.app"
-  check_bundle "$app" com.local.claude.shield ClaudeShield "$SHIELD_MIN_MACOS"
-  check_bundle "$app/Contents/Helpers/Aegis.app" "$AEGIS_BUNDLE_ID" Aegis "$AEGIS_MIN_MACOS"
+  check_bundle "$app" com.local.claude.shield ClaudeShield "$SHIELD_MIN_MACOS" app.icns icon.png
+  check_bundle "$app/Contents/Helpers/Aegis.app" "$AEGIS_BUNDLE_ID" Aegis "$AEGIS_MIN_MACOS" aegis.icns aegis-icon.png
   core="$app/Contents/MacOS/claude-shield-core"
   check_binary "$core"
   digest="$(plutil -extract ShieldCoreSHA256 raw "$app/Contents/Info.plist")"
@@ -65,4 +75,4 @@ for folder in "$work/zip" "$volume"; do
 done
 diff -qr "$work/zip/Claude Shield.app" "$volume/Claude Shield.app"
 [[ "$("$work/zip/Claude Shield.app/Contents/MacOS/claude-shield-core" --version)" == "claude-shield-core $version" ]]
-echo "Verified matching DMG and ZIP contents, arm64, signatures, versions, deployment targets, build paths and embedded core."
+echo "Verified matching DMG and ZIP contents, arm64, signatures, versions, deployment targets, build paths, icons and embedded core."
