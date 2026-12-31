@@ -63,7 +63,7 @@
 当前版本使用临时签名，未使用 Apple Developer ID 签名或公证。请在空目录放入安装包和 `SHA256SUMS.txt`，核对下方版本号与下载页一致。用 GitHub CLI 验证构建来源，再按完整文件名校验摘要。下载 ZIP 时将 `dmg` 改为 `zip`。
 
 ```bash
-TAG=v13.1.0
+TAG=v13.1.1
 FILE="Claude-Shield-$TAG-macOS-arm64.dmg"
 for item in "$FILE" SHA256SUMS.txt; do
   gh attestation verify "$item" --repo luvio-arlan/claude-shield \
