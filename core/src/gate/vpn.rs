@@ -88,14 +88,27 @@ fn selected_tunnel(route: &Route, source: Option<std::net::Ipv4Addr>) -> Option<
 }
 
 #[cfg(target_os = "macos")]
+fn service_tunnel(route: &Route, source: Option<std::net::Ipv4Addr>, addr: std::net::SocketAddr) -> Option<String> {
+    let source = source?;
+    let iface = selected_tunnel(route, Some(source))?;
+    let std::net::IpAddr::V4(target) = addr.ip() else { return None };
+    // Fake-IP is a synthetic destination, never an exit. Only the two fixed HTTPS
+    // probes may use it, on a matching utun. General VPN dials stay public-only.
+    let synthetic = |ip: std::net::Ipv4Addr| matches!(ip.octets(), [198, 18 | 19, _, _]);
+    let local = route.values().any(|ips| ips.contains(&target));
+    (addr.port() == 443 && !local && (public_v4(&addr) || (synthetic(target) && synthetic(source))))
+        .then_some(iface)
+}
+
+#[cfg(target_os = "macos")]
 pub(crate) async fn confirm_default_service(route: &Route, url: &str, timeout: std::time::Duration) -> Option<crate::probe::ChannelProbe> {
+    if !matches!(url, crate::service_route::WEB_TRACE | crate::service_route::API_TRACE) { return None; }
     let url = reqwest::Url::parse(url).ok()?;
     let host = url.host_str()?;
     let answers = tokio::net::lookup_host((host, 443)).await.ok()?;
     let mut checked = None;
     for addr in answers.filter(|a| a.is_ipv4()) {
-        if !public_v4(&addr) { return None; }
-        let iface = selected_tunnel(route, route_source(addr))?;
+        let iface = service_tunnel(route, route_source(addr), addr)?;
         if checked.get_or_insert((addr, iface.clone())).1 != iface { return None; }
     }
     let (addr, iface) = checked?;
@@ -103,7 +116,7 @@ pub(crate) async fn confirm_default_service(route: &Route, url: &str, timeout: s
     let client = reqwest::Client::builder().no_proxy().interface(&iface).resolve(host, addr)
         .redirect(reqwest::redirect::Policy::none()).timeout(timeout).build().ok()?;
     let web = crate::service_route::read_service_trace(&client, url.as_str()).await;
-    (selected_tunnel(route, route_source(addr))? == iface).then_some(web)
+    (service_tunnel(route, route_source(addr), addr)? == iface).then_some(web)
 }
 
 pub async fn dial(
@@ -195,6 +208,24 @@ mod tests {
         assert_eq!(selected_tunnel(&route, Some(second)).as_deref(), Some("utun5"));
         route.insert("utun5".into(), vec![source]);
         assert!(selected_tunnel(&route, Some(source)).is_none());
+    }
+
+    #[test]
+    fn fake_ip_service_traces_require_the_matching_tunnel() {
+        let fake = "198.18.0.1".parse().unwrap();
+        let other = "10.93.0.2".parse().unwrap();
+        let route = Route::from([("utun5".into(), vec![fake]), ("utun6".into(), vec![other])]);
+        for target in ["198.18.0.59:443", "198.18.0.55:443", "198.19.0.2:443"] {
+            let dest = target.parse().unwrap();
+            assert_eq!(service_tunnel(&route, Some(fake), dest).as_deref(), Some("utun5"));
+            assert!(service_tunnel(&route, Some(other), dest).is_none());
+            assert!(service_tunnel(&route, None, dest).is_none());
+            assert!(!public_v4(&dest));
+        }
+        for target in ["198.18.0.1:443", "198.18.0.59:80", "127.0.0.1:443", "192.168.0.1:443", "169.254.169.254:443"] {
+            assert!(service_tunnel(&route, Some(fake), target.parse().unwrap()).is_none());
+        }
+        assert_eq!(service_tunnel(&route, Some(other), "30.100.0.77:443".parse().unwrap()).as_deref(), Some("utun6"));
     }
 
     #[test]

@@ -6,7 +6,7 @@ use crate::purity_score::is_region_supported;
 use std::time::{Duration, Instant};
 
 pub(crate) const WEB_TRACE: &str = "https://claude.ai/cdn-cgi/trace";
-const API_TRACE: &str = "https://api.anthropic.com/cdn-cgi/trace";
+pub(crate) const API_TRACE: &str = "https://api.anthropic.com/cdn-cgi/trace";
 const SERVICE_TIMEOUT: Duration = Duration::from_millis(3200);
 
 impl ChannelProbe {
