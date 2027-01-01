@@ -143,24 +143,22 @@ def check_gate_control_atomicity(errors: list[str]) -> None:
     over a concurrent `trip`), the cut must fire before disk I/O, and mode persistence must be
     crash-atomic with unknown state failing CLOSED."""
     gate, policy = core_file("proxy_gate.rs"), core_file("gate_policy.rs")
-    if not gate.exists() or not policy.exists():
-        return
     g, pol, atomic = read_text(gate), read_text(policy), read_text(core_file("fs_atomic.rs"))
-    body = g[g.find("pub fn set_mode"):g.find("pub fn reload_policy")]
-    restore = g[g.index("pub fn new_for_config"):g.index("fn new_with_state")]
-    loop_body = g[g.find("pub async fn run_gate_daemon_with_listeners"):g.find("pub async fn run_gate_daemon(")]
-    ipc_start, ipc_end = g.find("async fn handle_ipc_client"), g.find("pub async fn run_gate_daemon_with_listeners")
-    ipc_body = g[ipc_start:ipc_end] if 0 <= ipc_start < ipc_end else ""
+    body = g.partition("pub fn set_mode(")[2].partition("pub fn reload_policy")[0]
+    restore = g.partition("pub fn new_for_config")[2].partition("fn new_with_state")[0]
+    lifecycle = read_text(core_file("gate_lifecycle.rs"))
+    loop_body = lifecycle.partition("pub async fn run_gate_daemon_with_listeners(")[2].partition("\n}")[0]
+    ipc_body = g.partition("async fn handle_ipc_client(")[2].partition("\n}")[0]
     checks = (
         ("GATE_CTRL_CAS", "packed_ctrl.store(" not in g and "compare_exchange_weak" in g, "Route every mode/policy change through `update_ctrl` (compare_exchange_weak loop)."),
-        ("GATE_CUT_BEFORE_PERSIST", "send_modify" in body and body.find("send_modify") <= body.find("persist_mode_atomic"), "Call `cut_tx.send_modify` before `persist_mode_atomic`."),
+        ("GATE_CUT_BEFORE_PERSIST", 0 <= body.find("send_modify") < body.find("persist_mode_atomic"), "Call `cut_tx.send_modify` before `persist_mode_atomic`."),
         ("GATE_STATE_ATOMIC", "fs::write(path" not in g and "crate::fs_atomic::write_atomic(path, bytes, 0o600)" in pol and has_all(atomic, "fs::rename(&tmp, path)", ".create_new(true)"), "Use `persist_mode_atomic` in core/src/gate/gate_policy.rs."),
         ("GATE_STATE_FAIL_CLOSED", '"state_corrupt"' in pol, "Map unrecognised `gate_mode.state` tokens to `TrippedDrift(\"state_corrupt\")`."),
-        ("GATE_RESTORE_FAIL_CLOSED", "GateMode::Open" not in restore, "Only restore Open from verified, boot-bound state."),
+        ("GATE_RESTORE_FAIL_CLOSED", bool(restore) and "GateMode::Open" not in restore, "Only restore Open from verified, boot-bound state."),
         ("GATE_SET_MODE_SERIAL", "mode_write" in body, "Hold `mode_write` across CAS + reason + persist so disk order always equals memory order (a stale `open` on disk would reopen the gate after restart)."),
-        ("GATE_ACCEPT_BACKOFF", loop_body.count(".accept() =>") == loop_body.count("accept_error_backoff().await"), "EMFILE/ENFILE make `accept()` fail instantly; back off or the single-threaded gate spins at 100% CPU."),
+        ("GATE_ACCEPT_BACKOFF", 2 <= loop_body.count(".accept() =>") == loop_body.count("accept_error_backoff().await"), "EMFILE/ENFILE make `accept()` fail instantly; back off or the single-threaded gate spins at 100% CPU."),
         ("ATOMIC_WRITE_FSYNC", 0 <= atomic.find("file.sync_all()?") < atomic.find("fs::rename(&tmp, path)"), "Sync the temporary file before publishing gate state or settings."),
-        ("NO_SYNC_FS_IN_GATE_IPC", not ipc_body or ("rt.set_mode_async(" in ipc_body and "rt.set_mode(" not in ipc_body), "Route IPC mode switches through `rt.set_mode_async(` so APFS fsync runs off-reactor after the 0ms TCP RST."),
+        ("NO_SYNC_FS_IN_GATE_IPC", "rt.set_mode_async(" in ipc_body and "rt.set_mode(" not in ipc_body, "Route IPC mode switches through `rt.set_mode_async(` so APFS fsync runs off-reactor after the 0ms TCP RST."),
     )
     check_invariants(errors, checks, "Gate atomicity invariant")
 

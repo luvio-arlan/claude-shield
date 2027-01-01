@@ -6,14 +6,38 @@ from pathlib import Path
 import stat
 import tempfile
 import unittest
+from unittest.mock import patch
 import warnings
 import zipfile
 
 from release_checks import check_archive, check_size, check_layout, check_update_key
 from garden_guard.security_rules import _check_local_links
+from garden_guard import common, rust_rules
 
 
 class ReleaseChecks(unittest.TestCase):
+    def test_gate_checks_follow_the_runtime_modules(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("proxy_gate.rs", "gate_policy.rs", "gate_lifecycle.rs", "fs_atomic.rs"):
+                (root / name).write_bytes(common.core_file(name).read_bytes())
+            with patch.object(common, "CORE_SRC_DIR", root):
+                errors = []
+                rust_rules.check_gate_control_atomicity(errors)
+                self.assertEqual(errors, [])
+                for name, before, after, code in (
+                    ("gate_lifecycle.rs", "accept_error_backoff().await", "yield_now().await", "GATE_ACCEPT_BACKOFF"),
+                    ("proxy_gate.rs", "rt.set_mode_async(", "rt.set_mode(", "NO_SYNC_FS_IN_GATE_IPC"),
+                ):
+                    with self.subTest(check=code):
+                        path = root / name
+                        original = path.read_text()
+                        path.write_text(original.replace(before, after, 1))
+                        errors = []
+                        rust_rules.check_gate_control_atomicity(errors)
+                        path.write_text(original)
+                        self.assertTrue(any(f"[{code}]" in error for error in errors), errors)
+
     def test_missing_or_wrong_publisher_key_stops_packaging(self):
         with self.assertRaises(ValueError):
             check_update_key(b"unexpected publisher")
