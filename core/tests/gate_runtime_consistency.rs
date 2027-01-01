@@ -163,6 +163,53 @@ async fn pipelined_second_http_request_never_reaches_upstream() {
 }
 
 #[test]
+fn proxy_validates_the_entire_host_and_keeps_numeric_loopback_checks() {
+    use claude_shield_core::gate_policy::{is_valid_proxy_host, is_forbidden_local_target, parse_host_port};
+    for valid in ["api.example.org.", "abc123", "2001:db8::1", "[::1]", "local_proxy"] {
+        assert!(is_valid_proxy_host(valid), "{valid:?}");
+    }
+    for invalid in [" example.org", "example.org\r\n", "a..org", ".", "a.-b.org", "[example.org]", &"x".repeat(64)] {
+        assert!(!is_valid_proxy_host(invalid), "{invalid:?}");
+    }
+    assert_eq!(parse_host_port("example.org:+80", 80).1, 0);
+    for host in ["LOCALHOST.", "127.1", "0X7f.0.1", "0177.0.0.1", "2130706433", "[::1]"] {
+        assert!(is_forbidden_local_target(host, 17897, 17897, 7897), "{host}");
+    }
+}
+
+#[test]
+fn origin_form_accepts_a_url_in_the_query_without_changing_host() {
+    use claude_shield_core::gate_policy::extract_http_target_host_port;
+    let target = "/preview?site=https://example.org/docs";
+    let head = format!("GET {target} HTTP/1.1\r\nHost: example.com\r\n\r\n");
+    assert_eq!(extract_http_target_host_port("GET", target, &head), ("example.com".into(), 80));
+    assert_eq!(extract_http_target_host_port("GET", "bad-target", &head).1, 0);
+}
+
+#[tokio::test]
+async fn connect_reply_requires_http_success_within_the_header_limit() {
+    use claude_shield_core::gate_policy::dial_upstream_connect;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listen");
+    let port = listener.local_addr().expect("address").port();
+    for (protocol, size, allowed) in [("HTTP/1.1", 4096, true), ("HTTP/1.0", 80, true), ("invalid", 80, false), ("HTTP/1.1", 4097, false)] {
+        let serve = async {
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            assert!(stream.read(&mut [0; 1024]).await.expect("request") > 0);
+            let mut reply = format!("{protocol} 200 OK\r\nX-Pad: ").into_bytes();
+            reply.resize(size - 4, b'a');
+            reply.extend_from_slice(b"\r\n\r\n");
+            stream.write_all(&reply[..size - 8]).await.expect("head");
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            stream.write_all(&reply[size - 8..]).await.expect("end");
+        };
+        let ((), answer) = tokio::join!(serve, dial_upstream_connect(port, "example.org", 443));
+        assert_eq!(answer.is_ok(), allowed, "{protocol} length {size}");
+    }
+}
+
+#[test]
 fn gate_log_trim_preserves_inode_and_line_boundary() {
     use claude_shield_core::gate_lifecycle::trim_gate_log_in_place;
     use std::io::Write;
@@ -193,6 +240,51 @@ fn gate_log_trim_preserves_inode_and_line_boundary() {
 
     writeln!(append_fd, "[2026-12-13 00:00:01] live-after-trim").unwrap();
     assert!(fs::read_to_string(&log).unwrap().ends_with("live-after-trim\n"));
+
+    fs::write(&log, b"older\nlast\n").unwrap();
+    trim_gate_log_in_place(&log, 8, 5);
+    assert_eq!(fs::read(&log).unwrap(), b"last\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn gate_files_never_modify_linked_data_or_replace_unrelated_socket_paths() {
+    use claude_shield_core::{gate_ipc, gate_lifecycle::trim_gate_log_in_place, platform};
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let (cfg, dir) = temp_cfg("links");
+    let original = dir.join("original");
+    let log = dir.join("gate.log");
+    let installed = dir.join(".local/bin/claude-shield-core");
+    fs::create_dir_all(installed.parent().unwrap()).unwrap();
+    fs::write(&installed, b"test").unwrap();
+    fs::write(&original, b"older\nlast\n").unwrap();
+    fs::set_permissions(&original, fs::Permissions::from_mode(0o640)).unwrap();
+    for hard in [false, true] {
+        if hard { fs::hard_link(&original, &log).unwrap(); } else { symlink(&original, &log).unwrap(); }
+        trim_gate_log_in_place(&log, 8, 5);
+        assert_eq!(fs::read(&original).unwrap(), b"older\nlast\n");
+        assert!(platform::open_private_lock(&log).is_err());
+        assert!(!gate_ipc::install_gate_launch_agent(&cfg, true));
+        assert_eq!(fs::metadata(&original).unwrap().permissions().mode() & 0o777, 0o640);
+        fs::remove_file(&log).unwrap();
+    }
+    assert!(gate_ipc::install_gate_launch_agent(&cfg, true));
+    fs::write(cfg.gate_socket_path(), b"unrelated").unwrap();
+    gate_ipc::remove_gate_launch_agent(&cfg);
+    assert_eq!(fs::read(cfg.gate_socket_path()).unwrap(), b"unrelated");
+}
+
+#[tokio::test]
+async fn gate_flusher_preserves_the_first_batch_on_immediate_shutdown() {
+    use claude_shield_core::{gate_audit, shield_events};
+    let (cfg, _dir) = temp_cfg("shutdown");
+    let rt = GateRuntime::new(17897, 7897, true);
+    let worker = shield_events::spawn_gate_flusher(cfg.clone(), rt.clone());
+    rt.audit_ring().record_leak_blocked(Some("ip_drift"), "example.org:443".into(), "CONNECT", None);
+    rt.trigger_shutdown();
+    tokio::time::timeout(std::time::Duration::from_secs(1), worker)
+        .await.expect("worker missed shutdown").expect("flush task");
+    assert_eq!(gate_audit::load_records(&cfg, 0).len(), 1);
 }
 
 #[tokio::test]

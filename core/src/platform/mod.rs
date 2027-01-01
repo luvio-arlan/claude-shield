@@ -145,17 +145,32 @@ fn private_open(path: &Path, append: bool) -> io::Result<File> {
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        let file = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .append(append)
-            .custom_flags(libc::O_NOFOLLOW)
-            .mode(0o600)
-            .open(path)?;
-        let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
-        Ok(file)
+        open_private_regular(path, OpenOptions::new().create(true).write(true).append(append))
     }
+}
+
+#[cfg(unix)]
+pub(crate) fn open_private_regular(path: &Path, options: &mut OpenOptions) -> io::Result<File> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let file = options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).mode(0o600).open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.nlink() != 1 {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected a single private file"));
+    }
+    restrict_owned(&file, &meta, 0o600)?;
+    Ok(file)
+}
+
+#[cfg(unix)]
+fn restrict_owned(file: &File, meta: &fs::Metadata, mode: u32) -> io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    if meta.uid() != unsafe { libc::geteuid() } {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "unexpected owner"));
+    }
+    if meta.mode() & 0o7777 != mode {
+        file.set_permissions(fs::Permissions::from_mode(mode))?;
+    }
+    Ok(())
 }
 
 /// Open `path` for reading + writing, creating it exclusively (`create_new`), owner-only.
@@ -192,14 +207,18 @@ pub fn set_file_private_mode(path: &Path, mode: u32) {
 
 /// Create `dir` (and parents) and lock it to owner-only access.
 pub fn ensure_dir_private(dir: &Path) -> io::Result<()> {
-    fs::create_dir_all(dir)?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+        let file = OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(dir)?;
+        restrict_owned(&file, &file.metadata()?, 0o700)?;
     }
     #[cfg(windows)]
-    windows::fs_win::ensure_dir_private(dir)?;
+    {
+        fs::create_dir_all(dir)?;
+        windows::fs_win::ensure_dir_private(dir)?;
+    }
     Ok(())
 }
 
@@ -304,6 +323,26 @@ mod tests {
         let with_slash = normalize_path_key(&PathBuf::from(format!("{}/", home.display())));
         assert_eq!(plain, with_slash);
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_paths_reject_directory_aliases_and_multiply_linked_files_before_chmod() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let home = crate::TestTempPath(temp_dir("private-paths"));
+        let target = home.join("target");
+        fs::create_dir_all(&target).expect("fixture");
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o750)).expect("set access");
+        let alias = home.join("link");
+        symlink(&target, &alias).expect("link");
+        assert!(ensure_dir_private(&alias).is_err());
+        assert_eq!(fs::metadata(&target).expect("metadata").permissions().mode() & 0o777, 0o750);
+        let file = home.join("data");
+        fs::write(&file, b"private").expect("data");
+        let log = home.join("log");
+        fs::hard_link(file, &log).expect("alias");
+        assert!(open_private_append(&log).is_err());
+        assert!(open_private_lock(&log).is_err());
     }
 
     #[cfg(unix)]

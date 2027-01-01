@@ -75,6 +75,7 @@ impl ProxyGateStatus {
         if !self.running || self.mode != "open" || self.gate_port == 0 {
             return Err("保护闸门尚未放行，请重新检测出口".into());
         }
+        if self.upstream_failing { return Err("代理后端异常，请等待线路重新通过核验".into()); }
         if self.core_version.as_deref() != Some(env!("CARGO_PKG_VERSION")) {
             return Err("保护服务版本未同步，请重新打开 Claude Shield 后再启动".into());
         }
@@ -149,7 +150,8 @@ fn exchange(mut stream: UnixStream, req: &GateControlRequest) -> Result<GateCont
     let mut resp_line = String::new();
     loop {
         match reader.read_line(&mut resp_line) {
-            Ok(_) => break,
+            Ok(_) if resp_line.ends_with('\n') => break,
+            Ok(_) => return Err("断线保护响应不完整".into()),
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(format!("读取响应失败: {}", e)),
         }
@@ -519,8 +521,11 @@ pub fn install_gate_launch_agent(cfg: &ShieldConfig, keep_alive: bool) -> bool {
     if let Some(parent) = plist_path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let _ = fs::create_dir_all(&cfg.config_dir);
     let log_path = cfg.config_dir.join("gate.log");
+    if crate::fs_atomic::ensure_dir_private(&cfg.config_dir).is_err()
+        || crate::platform::open_private_append(&log_path).is_err() {
+        return false;
+    }
     let keep_alive_tag = if keep_alive { "<true/>" } else { "<false/>" };
     let plist_xml = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -589,7 +594,7 @@ pub fn remove_gate_launch_agent(cfg: &ShieldConfig) -> bool {
         let _ = send_gate_control(cfg, "shutdown", Some("uninstall"));
         let _ = wait_until_gate_stopped(cfg, Duration::from_millis(1500));
     }
-    let _ = fs::remove_file(cfg.gate_socket_path());
+    crate::gate_lifecycle::remove_orphaned_socket(cfg);
     removed
 }
 
@@ -696,6 +701,9 @@ mod tests {
         assert!(st.desktop_launch_port(&cfg).is_err());
         st.core_version = Some(env!("CARGO_PKG_VERSION").into());
         assert_eq!(st.desktop_launch_port(&cfg), Ok(cfg.gate_port));
+        st.upstream_failing = true;
+        assert!(st.desktop_launch_port(&cfg).is_err());
+        st.upstream_failing = false;
         st.running = false;
         assert!(st.desktop_launch_port(&cfg).is_err());
         st.running = true;

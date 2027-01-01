@@ -8,7 +8,6 @@
 use crate::config::ShieldConfig;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
-use std::fs;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::Semaphore;
@@ -241,7 +240,8 @@ fn append_audit_batch(cfg: &ShieldConfig, batch: &[GateForensicRecord], max_line
 }
 
 pub fn load_records(cfg: &ShieldConfig, since_ts: i64) -> Vec<GateForensicRecord> {
-    let bytes = fs::read(cfg.config_dir.join(GATE_AUDIT_FILE)).unwrap_or_default();
+    let bytes = crate::fs_atomic::read_bounded_regular_file(&cfg.config_dir.join(GATE_AUDIT_FILE), crate::jsonl::MAX_JSONL_BYTES)
+        .unwrap_or_default();
     crate::jsonl::rows::<GateForensicRecord>(&bytes)
         .filter(|r| r.ts >= since_ts)
         .collect()
@@ -250,6 +250,7 @@ pub fn load_records(cfg: &ShieldConfig, since_ts: i64) -> Vec<GateForensicRecord
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::path::PathBuf;
 
     fn temp_cfg(tag: &str) -> ShieldConfig {
@@ -280,6 +281,26 @@ mod tests {
         let permit = tokio::time::timeout(Duration::from_secs(1), limit.acquire()).await.unwrap().unwrap();
         drop(permit);
         assert_eq!(limit.available_permits(), 1);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn audit_reader_ignores_links_and_oversized_input() {
+        let cfg = temp_cfg("read");
+        let _home = crate::TestTempPath(cfg.home_dir.clone());
+        let ring = GateAuditRing::new();
+        ring.record_trip(Some("ip_drift"), None, None, None);
+        assert!(ring.flush(&cfg));
+        let path = cfg.config_dir.join(GATE_AUDIT_FILE);
+        let other = cfg.config_dir.join("other");
+        fs::rename(&path, &other).expect("move fixture");
+        std::os::unix::fs::symlink(&other, &path).expect("link");
+        assert!(load_records(&cfg, 0).is_empty());
+        fs::remove_file(&path).expect("unlink");
+        fs::rename(&other, &path).expect("restore");
+        fs::OpenOptions::new().write(true).open(&path).expect("open")
+            .set_len(4 * 1024 * 1024 + 1).expect("extend");
+        assert!(load_records(&cfg, 0).is_empty());
     }
 
     #[test]

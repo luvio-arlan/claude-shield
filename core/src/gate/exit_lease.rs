@@ -286,7 +286,7 @@ pub(crate) fn verified_gate_route(cfg: &ShieldConfig) -> Option<VerifiedGateRout
     let profile = crate::profiles::strict_active_profile(&current).ok()?;
     let gate = crate::gate_ipc::query_gate_status_brief(&current);
     let port = gate.desktop_launch_port(&current).ok()?;
-    if gate.upstream_failing || current.gate_port != port { return None; }
+    if current.gate_port != port { return None; }
     let (country, _) = check_verified_exit_lease(&current)?;
     Some(VerifiedGateRoute {
         profile, country, port,

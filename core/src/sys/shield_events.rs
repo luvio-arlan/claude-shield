@@ -289,7 +289,7 @@ fn append_batch(cfg: &ShieldConfig, batch: &[ShieldEvent], max_lines: usize) -> 
 }
 
 pub fn load_events(cfg: &ShieldConfig, since_ts: i64) -> Vec<ShieldEvent> {
-    let bytes = crate::fs_atomic::read_bounded_regular_file(&cfg.config_dir.join(EVENTS_FILE), 4 * 1024 * 1024)
+    let bytes = crate::fs_atomic::read_bounded_regular_file(&cfg.config_dir.join(EVENTS_FILE), crate::jsonl::MAX_JSONL_BYTES)
         .unwrap_or_default();
     crate::jsonl::rows::<ShieldEvent>(&bytes)
         .filter(|e| e.ts >= since_ts)
@@ -366,7 +366,7 @@ fn file_earliest_ts(path: &std::path::Path, now: i64) -> Option<i64> {
 }
 
 fn earliest_event_line_ts(path: &std::path::Path, now: i64) -> Option<i64> {
-    let bytes = crate::fs_atomic::read_bounded_regular_file(path, 4 * 1024 * 1024)?;
+    let bytes = crate::fs_atomic::read_bounded_regular_file(path, crate::jsonl::MAX_JSONL_BYTES)?;
     crate::jsonl::rows::<ShieldEvent>(&bytes)
         .filter_map(|e| valid_guard_ts(e.ts, now))
         .min()
@@ -480,10 +480,10 @@ pub fn purity_change_detail(prev: Option<(i32, &str)>, score: u8, grade: &str) -
 /// Gate-daemon worker: sleeps with 0 wakeups while idle; on events or counter increments, batches
 /// disk flushes every 5s and aggregates leak/telemetry deltas every 60s (or on cause change).
 pub fn spawn_gate_flusher(cfg: ShieldConfig, rt: Arc<crate::proxy_gate::GateRuntime>) -> tokio::task::JoinHandle<()> {
+    let st = rt.status_brief();
     tokio::spawn(async move {
         let notify = rt.event_notify();
         let mut shutdown_rx = rt.subscribe_shutdown();
-        let st = rt.status_brief();
         if st.mode != crate::gate_policy::GateMode::Open.as_str() {
             let mut g = transition_state().lock().unwrap_or_else(|e| e.into_inner());
             g.0 = trip_detail(st.reason.as_deref()).is_some();
@@ -497,19 +497,16 @@ pub fn spawn_gate_flusher(cfg: ShieldConfig, rt: Arc<crate::proxy_gate::GateRunt
             let st = rt.status_brief();
             let dirty_counters = st.blocked_fail_closed > last_leak || st.blocked_telemetry > last_tel;
             let audit_pending = rt.audit_ring().has_pending();
-            if !dirty_counters && !has_pending_events() && !audit_pending {
-                tokio::select! {
-                    _ = shutdown_rx.changed() => {
-                        if *shutdown_rx.borrow() { break; }
-                    }
-                    _ = notify.notified() => {
+            let shutting_down = tokio::select! {
+                biased;
+                _ = shutdown_rx.wait_for(|stop| *stop) => true,
+                _ = async {
+                    if !dirty_counters && !has_pending_events() && !audit_pending {
+                        notify.notified().await;
                         last_sample_at = std::time::Instant::now();
                     }
-                }
-            }
-            let shutting_down = tokio::select! {
-                _ = shutdown_rx.changed() => *shutdown_rx.borrow(),
-                _ = tokio::time::sleep(FLUSH_INTERVAL) => false,
+                    tokio::time::sleep(FLUSH_INTERVAL).await;
+                } => false,
             };
             let st = rt.status_brief();
             let cur_cause = if st.mode != crate::gate_policy::GateMode::Open.as_str() {

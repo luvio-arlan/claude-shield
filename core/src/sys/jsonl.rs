@@ -9,7 +9,7 @@ pub(crate) fn rows<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> impl Iterato
         .filter_map(|l| serde_json::from_slice(l).ok())
 }
 
-const MAX_JSONL_BYTES: u64 = 4 * 1024 * 1024;
+pub(crate) const MAX_JSONL_BYTES: u64 = 4 * 1024 * 1024;
 
 pub(crate) fn append<T: serde::Serialize>(
     dir: &Path,
@@ -33,7 +33,7 @@ pub(crate) fn append<T: serde::Serialize>(
     }
     crate::fs_atomic::ensure_dir_private(dir)?;
     let lock = crate::platform::open_private_lock(&dir.join(lock_name))?;
-    lock.lock()?;
+    let _guard = crate::platform::OperationLock::acquire(lock)?;
     let path = dir.join(name);
     let mut existing = Vec::new();
     let mut rotate = false;

@@ -35,6 +35,7 @@ pub(crate) struct RawAuditEntry {
 
 /// Bounded audit ring shared by the desktop and mobile gates (oldest entry evicted at `cap`).
 pub(crate) fn push_audit(log: &std::sync::Mutex<VecDeque<RawAuditEntry>>, cap: usize, host: &str, port: u16, proto: &'static str, action: &'static str) {
+    let host = if action == "blocked_invalid" && !is_valid_proxy_host(host) { "" } else { host };
     let unix_secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
     if let Ok(mut q) = log.lock() {
         if q.len() >= cap {
@@ -282,9 +283,12 @@ pub async fn dial_upstream_connect(upstream_port: u16, host: &str, port: u16) ->
         }
         scan_from = resp_buf.len().saturating_sub(3);
     };
-    let first_line = String::from_utf8_lossy(&resp_buf[..header_end]).lines().next().unwrap_or("").to_string();
-    if first_line.split_whitespace().nth(1) != Some("200") {
-        return Err(format!("上游代理拒绝隧道: {}", first_line));
+    if header_end > 4096 { return Err("上游代理响应头超长".into()); }
+    let head = String::from_utf8_lossy(&resp_buf[..header_end]);
+    let first_line = head.split("\r\n").next().unwrap_or_default();
+    let mut status = first_line.split(' ');
+    if !matches!(status.next(), Some("HTTP/1.0" | "HTTP/1.1")) || status.next() != Some("200") {
+        return Err(format!("上游代理拒绝隧道: {}", sanitize_header_value(first_line)));
     }
     let trailing = if resp_buf.len() > header_end { resp_buf[header_end..].to_vec() } else { Vec::new() };
     Ok((upstream, trailing))
@@ -401,23 +405,18 @@ pub async fn parse_socks5_connect_request(
 }
 
 fn matches_domain(host: &str, domain: &str) -> bool {
-    if host == domain {
-        return true;
-    }
-    host.len() > domain.len()
-        && host.ends_with(domain)
-        && host.as_bytes()[host.len() - domain.len() - 1] == b'.'
+    host.strip_suffix(domain).is_some_and(|prefix| prefix.is_empty() || prefix.ends_with('.'))
+}
+
+fn policy_host(raw: &str) -> std::borrow::Cow<'_, str> {
+    let host = raw.trim().trim_start_matches('[').trim_end_matches(']').trim_end_matches('.');
+    if host.bytes().any(|b| b.is_ascii_uppercase()) { host.to_ascii_lowercase().into() } else { host.into() }
 }
 
 /// Deterministic connection-level telemetry firewall.
 /// Strictly preserves core Anthropic, Claude, Cloudflare Turnstile, and OAuth hosts.
 pub fn is_blocked_telemetry_host(raw_host: &str) -> bool {
-    let host = raw_host
-        .trim()
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
+    let host = policy_host(raw_host);
     if host.is_empty() {
         return false;
     }
@@ -426,14 +425,14 @@ pub fn is_blocked_telemetry_host(raw_host: &str) -> bool {
         "localhost", "127.0.0.1", "::1", "claude.ai", "api.anthropic.com",
         "console.anthropic.com", "claude.com", "accounts.google.com", "challenges.cloudflare.com",
     ];
-    if CORE_ALLOW.contains(&host.as_str()) { return false; }
+    if CORE_ALLOW.contains(&host.as_ref()) { return false; }
 
     const EXACT_BLOCK: &[&str] = &[
         "statsig.anthropic.com", "telemetry.anthropic.com", "cdn.segment.com",
         "events.launchdarkly.com", "api.amplitude.com", "api2.amplitude.com",
         "api.mixpanel.com", "update.electronjs.org", "r.lr-ingest.io",
     ];
-    if EXACT_BLOCK.contains(&host.as_str()) { return true; }
+    if EXACT_BLOCK.contains(&host.as_ref()) { return true; }
 
     // Keep feature-flag delivery (`growthbook.io`, `featureassets.org`) unblocked for Claude dictation interim-typing.
     const DOMAIN_TREE_BLOCK: &[&str] = &[
@@ -451,7 +450,7 @@ fn is_anthropic_ipv4(v4: Ipv4Addr) -> bool {
 
 /// Claude's own service hosts and dedicated Anthropic ASN (AS399358) IP blocks.
 pub fn is_claude_service_host(raw_host: &str) -> bool {
-    let host = raw_host.trim().trim_start_matches('[').trim_end_matches(']').trim_end_matches('.').to_ascii_lowercase();
+    let host = policy_host(raw_host);
     if host.is_empty() { return false; }
     if let Ok(ip) = host.parse::<IpAddr>() {
         return match ip {
@@ -468,31 +467,32 @@ pub fn is_claude_service_host(raw_host: &str) -> bool {
 }
 
 /// Strictly validate a proxy target host (RFC 3986 reg-name / IPv4 / IPv6).
-pub fn is_valid_proxy_host(raw_host: &str) -> bool {
-    let h = raw_host.trim();
-    if h.is_empty() || h.len() > 253 { return false; }
-    let inner = h.strip_prefix('[').and_then(|s| s.strip_suffix(']')).unwrap_or(h);
-    if inner.is_empty() { return false; }
-    if inner.parse::<IpAddr>().is_ok() { return true; }
-    inner.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.' || b == b'_') && !inner.starts_with('-')
+pub fn is_valid_proxy_host(h: &str) -> bool {
+    if h.contains(':') {
+        let ip = h.strip_prefix('[').and_then(|s| s.strip_suffix(']')).unwrap_or(h);
+        return ip.parse::<Ipv6Addr>().is_ok();
+    }
+    let name = h.strip_suffix('.').unwrap_or(h);
+    name.len() <= 253 && name.split('.').all(|label| (1..=63).contains(&label.len())
+        && !label.starts_with('-') && !label.ends_with('-')
+        && label.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))
 }
 
 fn parse_legacy_ipv4_octets(h: &str) -> Option<Ipv4Addr> {
-    let parts: Vec<&str> = h.split('.').collect();
-    if parts.is_empty() || parts.len() > 4 { return None; }
-    let mut vals = Vec::with_capacity(parts.len());
-    for part in &parts {
-        if part.is_empty() { return None; }
-        let v = if let Some(hex) = part.strip_prefix("0x").or_else(|| part.strip_prefix("0X")) {
+    if !h.as_bytes().first()?.is_ascii_digit() { return None; }
+    let mut vals = [0u32; 4];
+    let mut count = 0;
+    for part in h.split('.') {
+        *vals.get_mut(count)? = if let Some(hex) = part.strip_prefix("0x").or_else(|| part.strip_prefix("0X")) {
             u32::from_str_radix(hex, 16).ok()?
         } else if part.len() > 1 && part.starts_with('0') {
             u32::from_str_radix(part, 8).ok()?
         } else {
             part.parse::<u32>().ok()?
         };
-        vals.push(v);
+        count += 1;
     }
-    let ip_u32 = match vals.as_slice() {
+    let ip_u32 = match &vals[..count] {
         [a] => *a,
         [a, b] if *a <= 0xff && *b <= 0xff_ffff => (a << 24) | b,
         [a, b, c] if *a <= 0xff && *b <= 0xff && *c <= 0xffff => (a << 24) | (b << 16) | c,
@@ -503,7 +503,7 @@ fn parse_legacy_ipv4_octets(h: &str) -> Option<Ipv4Addr> {
 }
 
 fn is_loopback_or_unspecified_host(raw_host: &str) -> bool {
-    let h = raw_host.trim().trim_start_matches('[').trim_end_matches(']').trim_end_matches('.').to_ascii_lowercase();
+    let h = policy_host(raw_host);
     if h == "localhost" || h.ends_with(".localhost") { return true; }
     if let Ok(ip) = h.parse::<IpAddr>() {
         return match ip {
@@ -539,22 +539,22 @@ pub fn sanitize_header_value(raw: &str) -> String {
 }
 
 pub fn parse_host_port(authority: &str, default_port: u16) -> (String, u16) {
-    let trimmed = authority.trim();
-    if trimmed.is_empty() || trimmed.contains('\\') { return (String::new(), 0); }
-    let without_userinfo = trimmed.rsplit_once('@').map(|(_, h)| h).unwrap_or(trimmed);
-    if without_userinfo.is_empty() { return (String::new(), 0); }
+    let parse_port = |s: &str| s.parse::<u16>().ok().filter(|&p| p > 0 && s.bytes().all(|b| b.is_ascii_digit()));
+    if authority.contains('\\') { return (String::new(), 0); }
+    let without_userinfo = authority.rsplit_once('@').map(|(_, h)| h).unwrap_or(authority);
+    if without_userinfo.is_empty() || without_userinfo.trim() != without_userinfo { return (String::new(), 0); }
     if let Some(rest) = without_userinfo.strip_prefix('[') {
         let Some((v6, after)) = rest.split_once(']') else { return (String::new(), 0); };
         if v6.parse::<Ipv6Addr>().is_err() { return (String::new(), 0); }
         if after.is_empty() { return (v6.to_string(), default_port); }
-        return match after.strip_prefix(':').and_then(|p| p.parse::<u16>().ok()).filter(|&p| p > 0) {
+        return match after.strip_prefix(':').and_then(parse_port) {
             Some(port) => (v6.to_string(), port),
             None => (String::new(), 0),
         };
     }
     if let Some((h, p_str)) = without_userinfo.rsplit_once(':') {
         if h.contains(':') { return (String::new(), 0); }
-        return match p_str.parse::<u16>().ok().filter(|&p| p > 0) {
+        return match parse_port(p_str) {
             Some(port) => (h.to_string(), port),
             None => (String::new(), 0),
         };
@@ -574,16 +574,17 @@ pub fn extract_http_target_host_port(method: &str, target: &str, headers: &str) 
         if line.is_empty() { break; }
         if line.starts_with(' ') || line.starts_with('\t') { return (String::new(), 0); }
         let Some((k, v)) = line.split_once(':') else { return (String::new(), 0); };
-        if k.trim().eq_ignore_ascii_case("host") {
+        if k.eq_ignore_ascii_case("host") {
             if host_header.is_some() { return (String::new(), 80); }
-            host_header = Some(v.trim());
+            host_header = Some(v.trim_matches([' ', '\t']));
         }
     }
-    if let Some((scheme, rest)) = target.split_once("://") {
+    if !target.starts_with('/') && !(target == "*" && method == "OPTIONS") {
+        let Some((scheme, rest)) = target.split_once("://") else { return (String::new(), 0) };
         if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
             return (String::new(), 0);
         }
-        let authority = rest.split(['/', '?', '#', '\\']).next().unwrap_or(rest);
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
         if authority.matches('@').count() > 1 || (authority.contains('@') && rest.contains('\\')) {
             return (String::new(), 0);
         }

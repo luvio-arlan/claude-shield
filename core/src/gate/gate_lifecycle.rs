@@ -23,25 +23,27 @@ const GATE_PORT_FALLBACK_END: u16 = 17927;
 /// Truncate `gate.log` in place when it exceeds `max_bytes`, keeping the trailing `keep_bytes`
 /// aligned to a newline while preserving the inode so launchd's `O_APPEND` fd remains valid.
 pub fn trim_gate_log_in_place(log_path: &Path, max_bytes: u64, keep_bytes: usize) {
-    let Ok(meta) = fs::metadata(log_path) else { return; };
-    if !meta.is_file() || meta.len() <= max_bytes {
+    let mut options = fs::OpenOptions::new();
+    options.read(true).write(true);
+    #[cfg(unix)]
+    let opened = crate::platform::open_private_regular(log_path, &mut options);
+    #[cfg(not(unix))]
+    let opened = options.open(log_path);
+    let Ok(mut file) = opened else { return };
+    let Ok(meta) = file.metadata() else { return };
+    if !meta.is_file() || meta.len() <= max_bytes || meta.len() <= keep_bytes as u64 {
         return;
     }
-    let Ok(mut file) = fs::OpenOptions::new().read(true).write(true).open(log_path) else {
-        return;
-    };
-    let take = (keep_bytes as u64).min(meta.len()) as usize;
-    let mut tail = Vec::with_capacity(take);
-    if file.seek(SeekFrom::End(-(take as i64))).is_err() || file.read_to_end(&mut tail).is_err() {
+    // Include the preceding byte so a complete first line is not mistaken for a fragment.
+    let start = meta.len() - keep_bytes as u64 - 1;
+    let mut tail = vec![0; keep_bytes + 1];
+    if file.seek(SeekFrom::Start(start)).is_err() || file.read_exact(&mut tail).is_err()
+        || !file.metadata().is_ok_and(|current| current.len() == meta.len()) {
         return;
     }
-    let kept = match tail.iter().position(|&b| b == b'\n') {
-        Some(pos) if pos + 1 < tail.len() => &tail[pos + 1..],
-        _ => &[],
-    };
-    if file.seek(SeekFrom::Start(0)).is_ok() && file.set_len(0).is_ok() {
-        let _ = file.write_all(kept);
-        let _ = file.flush();
+    let kept = tail.splitn(2, |&b| b == b'\n').nth(1).unwrap_or_default();
+    if file.rewind().is_ok() && file.write_all(kept).is_ok() {
+        let _ = file.set_len(kept.len() as u64);
     }
 }
 
@@ -402,10 +404,12 @@ pub async fn run_gate_daemon_with_listeners(
     rt: Arc<crate::proxy_gate::GateRuntime>,
 ) {
     #[cfg(unix)]
-    let sock_ino = {
-        use std::os::unix::fs::MetadataExt;
-        fs::metadata(socket_path).ok().map(|m| (m.dev(), m.ino()))
+    let socket_id = || {
+        use std::os::unix::fs::{FileTypeExt, MetadataExt};
+        fs::symlink_metadata(socket_path).ok().filter(|m| m.file_type().is_socket()).map(|m| (m.dev(), m.ino()))
     };
+    #[cfg(unix)]
+    let sock_ino = socket_id();
     let tcp_sem = Arc::new(tokio::sync::Semaphore::new(crate::proxy_gate::MAX_CONCURRENT_TUNNELS));
     let ipc_sem = Arc::new(tokio::sync::Semaphore::new(crate::proxy_gate::MAX_CONCURRENT_IPC));
     let mut shutdown_rx = rt.shutdown_tx.subscribe();
@@ -441,36 +445,45 @@ pub async fn run_gate_daemon_with_listeners(
     #[cfg(windows)]
     let _ = socket_path;
     #[cfg(unix)]
-    if let Some(bound_id) = sock_ino {
-        use std::os::unix::fs::MetadataExt;
-        if fs::metadata(socket_path).ok().map(|m| (m.dev(), m.ino())) == Some(bound_id) {
-            let _ = fs::remove_file(socket_path);
+    if sock_ino.is_some() && socket_id() == sock_ino {
+        let _ = fs::remove_file(socket_path);
+    }
+}
+
+#[cfg(unix)]
+fn try_acquire_daemon_lock(config_dir: &Path) -> Result<crate::platform::OperationLock, String> {
+    let file = crate::platform::open_private_lock(&config_dir.join(".gate-daemon.lock"))
+        .map_err(|e| format!("无法打开断线保护进程锁: {}", e))?;
+    crate::platform::OperationLock::try_acquire(file).map_err(|e| match e {
+        fs::TryLockError::WouldBlock => "已有运行中的断线保护守护进程".into(),
+        fs::TryLockError::Error(e) => format!("无法锁定断线保护进程: {e}"),
+    })
+}
+
+#[cfg(unix)]
+pub(crate) fn remove_orphaned_socket(cfg: &ShieldConfig) {
+    let path = cfg.gate_socket_path();
+    if path.exists() {
+        if let Ok(_lock) = try_acquire_daemon_lock(&cfg.config_dir) {
+            let _ = remove_stale_socket(&path);
         }
     }
 }
 
 #[cfg(unix)]
-fn try_acquire_daemon_lock(config_dir: &Path) -> Result<fs::File, String> {
-    use std::os::unix::fs::OpenOptionsExt;
-    use std::os::unix::io::AsRawFd;
-    let lock_path = config_dir.join(".gate-daemon.lock");
-    let file = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .mode(0o600)
-        .open(&lock_path)
-        .map_err(|e| format!("无法打开断线保护进程锁: {}", e))?;
-    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        return Err("已有运行中的断线保护守护进程".to_string());
+fn remove_stale_socket(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::FileTypeExt;
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_socket() => fs::remove_file(path),
+        Ok(_) => Err(std::io::ErrorKind::AlreadyExists.into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
     }
-    Ok(file)
 }
 
 pub async fn run_gate_daemon(cfg: &ShieldConfig) -> Result<(), String> {
-    let _ = fs::create_dir_all(&cfg.config_dir);
-    crate::platform::set_file_private_mode(&cfg.config_dir, 0o700);
+    crate::fs_atomic::ensure_dir_private(&cfg.config_dir)
+        .map_err(|e| format!("无法确认断线保护目录权限: {e}"))?;
     #[cfg(unix)]
     let _daemon_lock = try_acquire_daemon_lock(&cfg.config_dir)?;
     trim_gate_log_in_place(&cfg.config_dir.join("gate.log"), GATE_LOG_MAX_BYTES, GATE_LOG_KEEP_BYTES);
@@ -480,9 +493,7 @@ pub async fn run_gate_daemon(cfg: &ShieldConfig) -> Result<(), String> {
     };
     let sock_path = cfg.gate_socket_path();
     #[cfg(unix)]
-    if sock_path.exists() {
-        let _ = fs::remove_file(&sock_path);
-    }
+    remove_stale_socket(&sock_path).map_err(|e| format!("无法清理旧控制套接字: {e}"))?;
     let ipc_listener = ControlListener::bind(&sock_path)
         .map_err(|e| format!("无法创建控制套接字 {}: {}", sock_path.display(), e))?;
     #[cfg(unix)]
@@ -507,6 +518,36 @@ pub async fn run_gate_daemon(cfg: &ShieldConfig) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shutdown_preserves_a_replacement_file_at_the_socket_path() {
+        let sock = crate::TestTempPath(std::env::temp_dir().join(format!("cs-swapped-{}", std::process::id())));
+        let listener = ControlListener::bind(&sock).expect("bind");
+        fs::remove_file(&sock).expect("unlink");
+        fs::write(&sock, b"replacement").expect("file");
+        let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("tcp");
+        let rt = crate::proxy_gate::GateRuntime::new(17897, 7897, true);
+        rt.trigger_shutdown();
+        run_gate_daemon_with_listeners(tcp, listener, &sock, rt).await;
+        assert_eq!(fs::read(&sock).expect("preserved"), b"replacement");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn uninstall_does_not_unlink_a_socket_still_owned_by_the_daemon() {
+        let dir = crate::TestTempPath(std::env::temp_dir().join(format!("cs-sock-{}", std::process::id())));
+        let mut cfg = ShieldConfig::from_home(dir.to_path_buf());
+        cfg.config_dir = dir.to_path_buf();
+        let lock = try_acquire_daemon_lock(&dir).expect("daemon lock");
+        let sock = cfg.gate_socket_path();
+        drop(std::os::unix::net::UnixListener::bind(&sock).expect("socket"));
+        crate::gate_ipc::remove_gate_launch_agent(&cfg);
+        assert!(sock.exists());
+        drop(lock);
+        crate::gate_ipc::remove_gate_launch_agent(&cfg);
+        assert!(!sock.exists());
+    }
 
     #[test]
     fn pick_available_gate_port_skips_occupied_and_proxy_ports() {

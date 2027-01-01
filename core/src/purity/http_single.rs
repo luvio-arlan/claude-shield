@@ -316,11 +316,12 @@ pub fn http_request_body_len(head: &str) -> Option<u64> {
         {
             return None;
         }
-        if key.eq_ignore_ascii_case("transfer-encoding") || key.eq_ignore_ascii_case("upgrade") {
+        if value.bytes().any(|b| b.is_ascii_control() && b != b'\t')
+            || key.eq_ignore_ascii_case("transfer-encoding") || key.eq_ignore_ascii_case("upgrade") {
             return None;
         }
         if key.eq_ignore_ascii_case("content-length") {
-            let trimmed = value.trim();
+            let trimmed = value.trim_matches([' ', '\t']);
             if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
                 return None;
             }
@@ -415,6 +416,9 @@ mod tests {
         assert_eq!(http_request_body_len(&h("Content-Length: 5\r\nContent-Length: 6\r\n")), None);
         assert_eq!(http_request_body_len(&h("Content-Length: x\r\n")), None);
         assert_eq!(http_request_body_len(&h("Content-Length: +5\r\n")), None);
+        assert_eq!(http_request_body_len(&h("Content-Length: \t5\t\r\n")), Some(5));
+        assert_eq!(http_request_body_len(&h("Content-Length: \u{a0}5\r\n")), None);
+        assert_eq!(http_request_body_len(&h("X-Test: a\0b\r\n")), None);
         assert_eq!(http_request_body_len("POST http://a/ HTTP/1.1\r\nHost: a\nConnection: keep-alive\r\n\r\n"), None);
         assert_eq!(http_request_body_len(&h("Transfer-Encoding: chunked\r\n")), None);
         assert_eq!(http_request_body_len(&h("Upgrade: websocket\r\n")), None);

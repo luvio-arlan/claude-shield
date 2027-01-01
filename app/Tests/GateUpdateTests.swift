@@ -118,6 +118,14 @@ import Darwin
         let retained = LaunchGuardContext.launchPurity(currentIP: warning.currentIP, cached: knownRisk,
             ignoringWarnings: false, recheck: true) { inconclusive }
         precondition(retained?.dns_leak == true, "An incomplete check must not clear known DNS leakage")
+        let routeRisk = try purityWith(["ipv6_route_risk": true])
+        let noPublicRoute = try purityWith(["ipv6_route_risk": false, "ipv6_rules_verified": false])
+        for sample in [nil, inconclusive, noPublicRoute] as [PurityReport?] {
+            let result = LaunchGuardContext.launchPurity(currentIP: warning.currentIP, cached: routeRisk,
+                ignoringWarnings: true, recheck: true) { sample }
+            precondition(result?.ipv6_route_risk == (sample?.ipv6_route_risk != false),
+                         "An unknown IPv6 result must not clear a known public route")
+        }
         let other = try purityWith(["exit_ip": "192.0.2.99"])
         let stale = try purityWith(["checked_at": "2001-01-01 00:00:00", "purity_score": 95])
         for ignore in [true, false] {
@@ -157,6 +165,8 @@ import Darwin
         precondition(!gradeB.isCritical && !gradeB.allowsLaunch() && gradeB.allowsLaunch(ignoringWarnings: true))
         for patch in [
             ["dns_leak": true], ["dns_ecs_leak": true], ["ipv6_leak": true], ["ipv6_route_risk": true], ["is_tor": true],
+            ["dns_proxy": ["leaked": true]], ["dns_tun": ["leaked": true]],
+            ["tun_ip": "198.51.100.1", "dual_channel_match": false], ["claude_edge_ip": "198.51.100.1", "claude_edge_match": false],
             ["is_blacklisted": true], ["region_supported": false], ["purity_score": 59]
         ] as [[String: Any]] {
             let crit = LaunchGuardContext(
@@ -252,6 +262,13 @@ import Darwin
         precondition(!partial.isSafe && !partial.exitRegionKnown)
         let candidate = try route(["proxy": otherExit, "claude_edge": otherExit, "tun": otherExit])
         precondition(candidate.canAdoptRoute && !candidate.isSafe)
+        var adoption = drift
+        adoption.apiProbe = splitAPI.api_edge
+        precondition(!adoption.canAdoptExit, "A divergent API must prevent offering adoption")
+        adoption.apiProbe = unknownAPI.api_edge
+        precondition(!adoption.canAdoptExit)
+        adoption.apiProbe = try purityWith(["api_edge": ["reachable": true, "ip": "192.0.2.2", "loc": "US"]]).api_edge
+        precondition(adoption.canAdoptExit)
         let splitReport = try purityWith(["api_edge": bound])
         precondition(!splitReport.apiVerified && splitReport.serviceCheck.tone == .danger)
         func gate(_ pid: Int, _ revision: Int, _ mode: String, cut: Int? = nil, reason: String? = nil) throws -> ProxyGateStatusModel {

@@ -70,6 +70,52 @@ pub(crate) mod suite {
     }
 
     #[tokio::test]
+    #[cfg(unix)]
+    async fn incomplete_ipc_frames_cannot_change_policy() {
+        for len in [64, MAX_IPC_LINE_BYTES] {
+            let rt = GateRuntime::new(17897, 7897, true);
+            let (mut client, server) = ControlStream::pair().expect("control sockets");
+            let mut bytes = br#"{"cmd":"telemetry_off"}"#.to_vec();
+            bytes.resize(len, b' ');
+            client.write_all(&bytes).await.expect("send");
+            client.shutdown().await.expect("end of stream");
+            handle_ipc_client(server, rt.clone()).await;
+            assert!(rt.status_brief().telemetry_block_enabled);
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn incomplete_ipc_responses_cannot_confirm_a_mode_change() {
+        use std::io::{BufRead, BufReader, Write};
+        let path = crate::TestTempPath(unique_sock("cut"));
+        let listener = std::os::unix::net::UnixListener::bind(&path).expect("listen");
+        let peer = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("client");
+            BufReader::new(&stream).read_line(&mut String::new()).expect("request");
+            let response = GateControlResponse { ok: true, error: None, status: GateRuntime::new(17897, 7897, true).status() };
+            stream.write_all(&serde_json::to_vec(&response).expect("response")).expect("write");
+        });
+        let request = GateControlRequest { cmd: "open".into(), reason: None, upstream_port: None, telemetry_block_enabled: None, observed_exit_ip: None };
+        let result = crate::gate_ipc::ipc_roundtrip(&path, &request);
+        peer.join().expect("worker");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn rejected_targets_do_not_fill_the_status_frame_or_retain_invalid_input() {
+        let rt = GateRuntime::new(17897, 7897, true);
+        let invalid = "invalid/request".repeat(700);
+        for _ in 0..STATUS_AUDIT_RETURN_LIMIT {
+            rt.record_audit(&invalid, 80, "HTTP", "blocked_invalid");
+        }
+        let full = rt.status();
+        assert_eq!(full.recent_audit.len(), STATUS_AUDIT_RETURN_LIMIT);
+        assert!(full.recent_audit.iter().all(|row| !row.host.contains("invalid/request")));
+        assert!(serde_json::to_vec(&full).expect("status").len() < 128 * 1024);
+    }
+
+    #[tokio::test]
     async fn rapid_switch_daemon_restart_does_not_trust_an_open_file() {
         let dir = crate::TestTempPath(std::env::temp_dir().join(format!("cs-restart-{}", std::process::id())));
         let cfg = ShieldConfig::from_home(dir.to_path_buf());

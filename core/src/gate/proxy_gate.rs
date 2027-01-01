@@ -184,13 +184,13 @@ impl GateRuntime {
     }
 
     #[inline]
-    fn update_ctrl(&self, f: impl Fn(GateMode, u16, bool) -> (GateMode, u16, bool)) -> GateMode {
+    fn update_ctrl(&self, f: impl Fn(GateMode, u16, bool) -> (GateMode, u16, bool)) -> (GateMode, u16, bool) {
         let mut cur = self.packed_ctrl.load(Ordering::Acquire);
         loop {
             let (m, up, tb) = unpack_ctrl(cur);
             let (nm, nup, ntb) = f(m, up, tb);
             match self.packed_ctrl.compare_exchange_weak(cur, pack_ctrl(nm, nup, ntb), Ordering::AcqRel, Ordering::Acquire) {
-                Ok(_) => return m,
+                Ok(_) => return (m, up, tb),
                 Err(actual) => cur = actual,
             }
         }
@@ -199,7 +199,7 @@ impl GateRuntime {
     pub fn set_mode(&self, mode: GateMode, reason: Option<String>) {
         let _serial = self.mode_write.lock().unwrap_or_else(|p| p.into_inner());
         self.mode_seq.fetch_add(1, Ordering::AcqRel);
-        let prev = self.update_ctrl(|_, up, tb| (mode, up, tb));
+        let (prev, _, _) = self.update_ctrl(|_, up, tb| (mode, up, tb));
         if !mode.is_open() {
             self.cut_tx.send_modify(|gen| *gen = gen.wrapping_add(1));
         }
@@ -219,10 +219,11 @@ impl GateRuntime {
 
     pub fn reload_policy(&self, upstream_port: Option<u16>, telemetry_block: Option<bool>) {
         let gate_port = self.gate_port;
-        let _ = self.update_ctrl(|mode, cur_up, cur_tb| {
+        let (_, _, old_block) = self.update_ctrl(|mode, cur_up, cur_tb| {
             let next_up = upstream_port.filter(|&p| crate::vpn::valid_upstream(p, gate_port)).unwrap_or(cur_up);
             (mode, next_up, telemetry_block.unwrap_or(cur_tb))
         });
+        if telemetry_block.is_some_and(|block| block != old_block) { self.bump_signal(); }
     }
 
     /// Async mode transition for the single-threaded gate reactor: publishes CAS + broadcasts
@@ -713,7 +714,7 @@ pub(crate) async fn handle_ipc_client(stream: ControlStream, rt: Arc<GateRuntime
     let mut reader = BufReader::new(&mut limited);
     let mut line = String::new();
     match tokio::time::timeout(Duration::from_secs(2), reader.read_line(&mut line)).await {
-        Ok(Ok(n)) if n > 0 && !line.trim().is_empty() => {}
+        Ok(Ok(_)) if line.ends_with('\n') && !line.trim().is_empty() => {}
         _ => return,
     }
 

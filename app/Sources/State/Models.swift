@@ -399,6 +399,7 @@ struct LaunchGuardContext: Sendable {
 
     var canAdoptExit: Bool {
         guard !gateOK, currentIP != expectedIP, tunIP == currentIP, edgeIP == currentIP,
+              apiProbe?.verified(for: currentIP) ?? true,
               !currentIP.isEmpty, currentIP != "无法连通", purity?.region_supported != false else { return false }
         let code = (claudeLoc ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         return code.utf8.count == 2 && code.utf8.allSatisfy { (65...90).contains($0) } && !TelemetrySnapshot.blockedRegions.contains(code) && !TelemetrySnapshot.extraUnsupportedRegions.contains(code)

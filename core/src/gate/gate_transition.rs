@@ -52,7 +52,7 @@ impl GateRuntime {
         telemetry: Option<bool>,
     ) -> PendingCut {
         let seq = self.mode_seq.fetch_add(1, Ordering::AcqRel) + 1;
-        let prev = self.update_ctrl(|_, up, tb| (mode, port.unwrap_or(up), telemetry.unwrap_or(tb)));
+        let (prev, _, _) = self.update_ctrl(|_, up, tb| (mode, port.unwrap_or(up), telemetry.unwrap_or(tb)));
         self.cut_tx.send_modify(|gen| *gen = gen.wrapping_add(1));
         let stored_reason = reason;
         if let Ok(mut g) = self.reason.write() {
@@ -222,7 +222,7 @@ impl GateRuntime {
         if route.is_some() { self.note_upstream_ok(); }
         *self.verified_route.write().unwrap_or_else(|p| p.into_inner()) = route;
         self.reload_policy(upstream_port, telemetry_block);
-        let prev = self.update_ctrl(|_, up, tb| (GateMode::Open, up, tb));
+        let (prev, _, _) = self.update_ctrl(|_, up, tb| (GateMode::Open, up, tb));
         if let Ok(mut g) = self.reason.write() {
             *g = None;
         }

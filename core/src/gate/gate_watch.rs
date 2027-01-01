@@ -109,6 +109,22 @@ mod tests {
     use tokio::net::{TcpListener, TcpStream};
 
     #[tokio::test]
+    async fn telemetry_policy_updates_reach_subscribers_without_a_route_cut() {
+        let rt = crate::proxy_gate::GateRuntime::new(17897, 7897, true);
+        let mut signal = rt.subscribe_signal();
+        let initial = rt.status_brief();
+        rt.reload_policy(None, Some(false));
+        assert!(signal.has_changed().expect("live gate"));
+        signal.borrow_and_update();
+        let updated = rt.status_brief();
+        assert!(!updated.telemetry_block_enabled);
+        assert!(updated.status_revision > initial.status_revision);
+        assert_eq!(updated.cut_revision, initial.cut_revision);
+        rt.reload_policy(None, Some(false));
+        assert!(!signal.has_changed().expect("no redundant notification"));
+    }
+
+    #[tokio::test]
     async fn rapid_switch_push_latency_across_200_transitions() {
         let (_, rt, srv, sock) = crate::proxy_gate::tests::suite::spawn_gate_with_socket("fast").await;
         let mut w = BufReader::new(tokio::net::UnixStream::connect(sock).await.unwrap());

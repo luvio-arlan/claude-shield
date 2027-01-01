@@ -80,9 +80,11 @@ extension LaunchGuardContext {
 
     var criticalReason: String? {
         guard let p = purity else { return "纯净度核验未完成" }
+        if !p.claude_edge_match || p.claude_edge_ip != currentIP { return "网页出口与当前绑定不一致" }
+        if !p.dual_channel_match || p.tun_ip != currentIP { return "系统出口未通过一致性核验" }
         if let api = p.api_edge, api.reachable && api.ip != currentIP { return "Claude API 出口与当前网页出口不一致" }
         if !p.region_supported { return "当前出口地区不受支持" }
-        if p.dns_leak || p.dns_ecs_leak == true { return "DNS 或 ECS 检测发现泄露" }
+        if p.dnsStatus == .leaked { return "DNS 或 ECS 检测发现泄露" }
         if p.ipv6_route_risk == true { return "存在公网 IPv6 路由，防火墙隔离未核验" }
         if p.ipv6_leak { return "IPv6 检测发现泄露" }
         if p.is_tor || p.is_blacklisted == true { return "当前出口被标记为高风险" }
@@ -98,15 +100,18 @@ extension LaunchGuardContext {
             guard let date = purityTimestampFormatter.date(from: report.checked_at) else { return false }
             return (0..<14_400).contains(-date.timeIntervalSinceNow)
         }
-        if !recheck, !ignoringWarnings, let matching, isFresh(matching), matching.apiVerified {
+        if !recheck, !ignoringWarnings, let matching, isFresh(matching), matching.apiVerified,
+           matching.dual_channel_match, matching.claude_edge_match {
             return matching
         }
         // A failed refresh cannot erase a known hazard on this exit.
         guard let fresh = fetch(), fresh.exit_ip == currentIP, isFresh(fresh) else {
-            guard let matching, matching.dnsStatus == .leaked || matching.ipv6_leak else { return nil }
+            guard let matching, matching.dnsStatus == .leaked || matching.ipv6_leak || matching.ipv6_route_risk == true else { return nil }
             return matching
         }
         if let matching, matching.ipv6_leak, fresh.ipv6_rules_verified != true { return matching }
+        if let matching, matching.ipv6_route_risk == true, fresh.ipv6_route_risk == nil,
+           fresh.ipv6_rules_verified != true { return matching }
         if let matching, matching.dnsStatus == .leaked, !fresh.dnsVerified { return matching }
         return fresh
     }

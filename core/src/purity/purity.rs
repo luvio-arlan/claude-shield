@@ -184,7 +184,7 @@ impl AuditScope {
         let gated = tokio::task::spawn_blocking(move || {
             let gate = crate::gate_ipc::query_gate_status_brief(&gated);
             let port = gate.desktop_launch_port(&gated).ok()?;
-            if gate.upstream_failing || gated.gate_port != port { return None; }
+            if gated.gate_port != port { return None; }
             gated.proxy_port = port;
             Some(gated)
         }).await.ok().flatten()?;
