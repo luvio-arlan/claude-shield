@@ -20,7 +20,7 @@ enum AegisAddress {
             return URL(string: text)
         }
         guard !text.contains(" ") else { return nil }
-        let hostPart = text.split(separator: "/", maxSplits: 1).first.map(String.init) ?? text
+        let hostPart = text.prefix { $0 != "/" && $0 != "?" && $0 != "#" }
         let lowerHost = hostPart.lowercased()
         if lowerHost == "localhost" || lowerHost.hasPrefix("localhost:")
             || lowerHost == "127.0.0.1" || lowerHost.hasPrefix("127.0.0.1:")
@@ -28,14 +28,14 @@ enum AegisAddress {
             return URL(string: "http://\(text)")
         }
         if hostPart.contains("."), !hostPart.hasPrefix("."), !hostPart.hasSuffix(".") {
-            let bareHost = hostPart.split(separator: ":", maxSplits: 1).first.map(String.init) ?? hostPart
-            let isIPv4 = bareHost.split(separator: ".").count == 4
-                && bareHost.split(separator: ".").allSatisfy { UInt8($0) != nil }
+            let bareHost = String(hostPart.prefix { $0 != ":" })
+            let parts = bareHost.split(separator: ".", omittingEmptySubsequences: false)
+            let isIPv4 = parts.count == 4 && parts.allSatisfy { UInt8($0) != nil }
             if isIPv4 {
                 let scheme = AegisTab.isPrivateOrLoopbackHost(bareHost) ? "http" : "https"
                 return URL(string: "\(scheme)://\(text)")
             }
-            if let tld = bareHost.split(separator: ".").last,
+            if let tld = parts.last,
                tld.count >= 2,
                tld.allSatisfy({ $0.isASCII && $0.isLetter }),
                let url = URL(string: "https://\(text)"),

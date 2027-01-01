@@ -20,14 +20,12 @@ trap 'rm -rf "$work"' EXIT
       } else print
   }' "$TOOLCHAIN_ROOT/browser/Sources/AegisWindowController.swift"
   awk '/^struct AegisDownloadRecord:/,/^}$/' "$TOOLCHAIN_ROOT/browser/Sources/AegisDownloadsPopover.swift"
+  awk '/^enum AegisAddress \{/,/^}$/' "$TOOLCHAIN_ROOT/browser/Sources/AegisWindowModel.swift"
 } > "$work/Profile.swift"
 
 cat > "$work/StoreTest.swift" <<'SWIFT'
 import Foundation
 
-enum AegisAddress {
-    static func directURLIfHostLike(_ input: String) -> URL? { URL(string: input) }
-}
 struct AegisTab {
     let id: UUID
     let title: String
@@ -64,6 +62,46 @@ struct AegisStrings {
         store.recordVisit(url: visit, title: "first")
         store.flushSaveSync()
         precondition(fm.fileExists(atPath: fresh.path))
+
+        store.removeFavorite(id: "google")
+        let custom = (1...4).map { "https://example.org/\($0)" }
+        for raw in custom { precondition(store.addFavorite(title: "Saved", rawURL: raw) == .added) }
+        store.restoreDefaultFavorites()
+        precondition(Set(custom).isSubset(of: store.favorites.map(\.url)), "Restoring defaults lost user shortcuts")
+        store.flushSaveSync()
+        store.load(profileID: "away")
+        store.load(profileID: "fresh")
+        store.removeFavorite(id: "docs")
+        store.recordVisit(url: visit, title: "second")
+        store.flushSaveSync()
+        precondition(!store.favorites.contains { $0.id == "docs" }, "A pending read resurrected a removed shortcut")
+        precondition(Set(custom).isSubset(of: store.favorites.map(\.url)))
+        precondition(store.history.first?.visitCount == 2, "Pending read lost previous visits")
+
+        let oversized = try path("oversized")
+        var snapshot = try JSONSerialization.jsonObject(with: valid) as! [String: Any]
+        snapshot["history"] = (0...310).map { i in
+            ["url": "https://example.org/\(i)", "title": "History", "visitCount": 1, "lastVisited": 1] as [String: Any]
+        }
+        try JSONSerialization.data(withJSONObject: snapshot).write(to: oversized)
+        store.load(profileID: "oversized")
+        let deadline = Date().addingTimeInterval(2)
+        while store.searchEngine != .bing && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        store.flushSaveSync()
+        precondition(store.history.count == 300 && store.history.last?.url == "https://example.org/299")
+        let bounded = try JSONSerialization.jsonObject(with: Data(contentsOf: oversized)) as! [String: Any]
+        precondition((bounded["history"] as? [Any])?.count == 300)
+
+        let retry = try path("retry")
+        try corrupt.write(to: retry)
+        store.load(profileID: "retry")
+        store.setSearchEngine(.perplexity)
+        store.flushSaveSync()
+        precondition(store.loadFailed)
+        try valid.write(to: retry)
+        store.retryLoad()
+        store.flushSaveSync()
+        precondition(store.searchEngine == .perplexity && store.bookmarks.first?.title == "saved")
 
         for name in ["valid", "override", "corrupt", "denied", "unreadable"] {
             let dst = try path(name)
@@ -120,6 +158,7 @@ struct AegisStrings {
         precondition(auto.count == 1)
         let legacy = AegisSession.directory.appendingPathComponent("session.json")
         let transient = ["https://example.org/login", "https://example.com/?access_token=private",
+                         "https://example.org/sso", "https://example.org/auth%2Fprivate",
                          "http://printer.local/", "https://example.org/#private", "file:///tmp/private"]
         try JSONSerialization.data(withJSONObject: ["windows": [transient + [visit.absoluteString]]]).write(to: legacy)
         precondition(AegisSession.load(profileID: "primary") == [[visit]])

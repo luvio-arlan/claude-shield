@@ -453,7 +453,8 @@ final class AegisTab: NSObject, ObservableObject, Identifiable {
         guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
               url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
               let host = url.host, !host.isEmpty, !isPrivateOrLoopbackHost(host) else { return false }
-        let path = url.path.lowercased()
+        guard let decoded = url.path(percentEncoded: true).removingPercentEncoding else { return false }
+        let path = decoded.lowercased() + "/"
         return !["oauth", "authorize", "callback", "login", "token", "signin", "sign-in",
                  "reset-password", "magic-link", "password-reset", "verify-email", "sso/", "auth/"].contains(where: path.contains)
     }

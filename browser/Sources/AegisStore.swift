@@ -108,6 +108,7 @@ final class AegisStore: ObservableObject {
     @Published var bookmarks: [AegisBookmark] = []
     private var bookmarkURLs: Set<String> = []
     private(set) var history: [AegisHistoryEntry] = []
+    private nonisolated static let historyLimit = 300
 
     private var profileID: String = "primary"
     private var saveTask: Task<Void, Never>?
@@ -116,14 +117,14 @@ final class AegisStore: ObservableObject {
     private var pendingRead: PendingRead?
     @Published private(set) var loadFailed = false
     private var searchChangedBeforeLoad = false
-    private var favoritesChangedBeforeLoad = false
+    private var restoredDefaultsBeforeLoad = false
     private var isLoaded: Bool { loadedProfileID == profileID }
     private var changedBeforeLoad = false
     private var clearedHistoryBeforeLoad = false
 
     private enum ReadResult: Sendable {
         case missing
-        case loaded(Snapshot)
+        case loaded(Snapshot, cleaned: Bool)
         case failed
     }
 
@@ -157,12 +158,12 @@ final class AegisStore: ObservableObject {
 
     func load(profileID pid: String) {
         guard loadedProfileID != pid, profileID != pid || pendingRead == nil else { return }
+        if profileID == pid && loadFailed { retryLoad(); return }
         flushSaveSync()
         profileID = pid
         loadedProfileID = nil
-        loadFailed = false
         searchChangedBeforeLoad = false
-        favoritesChangedBeforeLoad = false
+        restoredDefaultsBeforeLoad = false
         changedBeforeLoad = false
         clearedHistoryBeforeLoad = false
         searchEngine = .google
@@ -170,7 +171,12 @@ final class AegisStore: ObservableObject {
         bookmarks = []
         bookmarkURLs = []
         history = []
-        let read = PendingRead(fileURL(for: pid))
+        beginRead()
+    }
+
+    private func beginRead() {
+        loadFailed = false
+        let read = PendingRead(fileURL(for: profileID))
         pendingRead = read
         ioQueue.async {
             let result = read.result
@@ -186,42 +192,48 @@ final class AegisStore: ObservableObject {
             return
         }
         loadedProfileID = profileID
-        guard case var .loaded(snap) = result else {
+        guard case let .loaded(snap, cleaned) = result else {
             if changedBeforeLoad { scheduleSave() }
             return
         }
-        let originalCount = snap.history.count
-        snap.history.removeAll { entry in
-            guard let url = URL(string: entry.url) else { return true }
-            return !AegisTab.canAutoSave(url)
-        }
-        defer { if originalCount != snap.history.count { scheduleSave() } }
         if !searchChangedBeforeLoad { searchEngine = snap.searchEngine }
         if !changedBeforeLoad {
             favorites = snap.favorites.isEmpty ? Self.defaultFavorites : snap.favorites
             bookmarks = snap.bookmarks
             bookmarkURLs = Set(snap.bookmarks.map(\.url))
             history = snap.history
+            if cleaned { scheduleSave() }
             return
         }
         if !clearedHistoryBeforeLoad {
-            let earlyHistory = Set(history.map(\.url))
-            history = Array((history + snap.history.filter { !earlyHistory.contains($0.url) }).prefix(300))
+            let early = Dictionary(uniqueKeysWithValues: history.indices.map { (history[$0].url, $0) })
+            for entry in snap.history {
+                if let index = early[entry.url] {
+                    let count = history[index].visitCount
+                    history[index].visitCount += min(Int.max - count, max(0, entry.visitCount))
+                } else if history.count < Self.historyLimit {
+                    history.append(entry)
+                }
+            }
         }
         let earlyBookmarks = Set(bookmarks.map(\.url))
         bookmarks += snap.bookmarks.filter { !earlyBookmarks.contains($0.url) }
         bookmarkURLs = Set(bookmarks.map(\.url))
-        if !favoritesChangedBeforeLoad {
-            favorites = snap.favorites.isEmpty ? Self.defaultFavorites : snap.favorites
-        } else if !snap.favorites.isEmpty {
-            let existing = Set(favorites.map { $0.url.lowercased() })
-            favorites.append(contentsOf: snap.favorites.filter { !existing.contains($0.url.lowercased()) })
+        // Apply edits to the saved list, without reintroducing defaults deleted on either side.
+        let defaults = Set(Self.defaultFavorites.map(\.id))
+        let removed = defaults.subtracting(favorites.map(\.id))
+        var saved = snap.favorites.isEmpty ? Self.defaultFavorites : snap.favorites
+        if restoredDefaultsBeforeLoad { saved = Self.restoringDefaults(in: saved) }
+        saved.removeAll { removed.contains($0.id) }
+        let existing = Set(saved.compactMap { URL(string: $0.url).map(Self.normalizedFavoriteKey) })
+        favorites = saved + favorites.filter {
+            !defaults.contains($0.id) && URL(string: $0.url).map { !existing.contains(Self.normalizedFavoriteKey(for: $0)) } == true
         }
         scheduleSave()
     }
 
     func retryLoad() {
-        if loadFailed { load(profileID: profileID) }
+        if loadFailed { beginRead() }
     }
 
     func setSearchEngine(_ engine: AegisSearchEngine) {
@@ -243,8 +255,8 @@ final class AegisStore: ObservableObject {
             history.insert(item, at: 0)
         } else {
             history.insert(AegisHistoryEntry(url: abs, title: label, visitCount: 1, lastVisited: Date()), at: 0)
-            if history.count > 300 {
-                history.removeLast(history.count - 300)
+            if history.count > Self.historyLimit {
+                history.removeLast(history.count - Self.historyLimit)
             }
         }
         scheduleSave()
@@ -320,7 +332,6 @@ final class AegisStore: ObservableObject {
             symbol: "globe",
             isBuiltin: false
         )
-        if !isLoaded { favoritesChangedBeforeLoad = true }
         favorites.append(fav)
         scheduleSave()
         return .added
@@ -328,7 +339,6 @@ final class AegisStore: ObservableObject {
 
     func removeFavorite(id: String) {
         guard id != "claude" else { return }
-        if !isLoaded { favoritesChangedBeforeLoad = true }
         favorites.removeAll { $0.id == id }
         if favorites.isEmpty {
             favorites = Self.defaultFavorites
@@ -336,13 +346,14 @@ final class AegisStore: ObservableObject {
         scheduleSave()
     }
 
-    func restoreDefaultFavorites() {
-        if !isLoaded { favoritesChangedBeforeLoad = true }
+    private static func restoringDefaults(in favorites: [AegisFavorite]) -> [AegisFavorite] {
         let defaultIDs = Set(Self.defaultFavorites.map(\.id))
-        let existingByID = Dictionary(uniqueKeysWithValues: favorites.map { ($0.id, $0) })
-        let defaultsInOrder = Self.defaultFavorites.map { existingByID[$0.id] ?? $0 }
-        let custom = favorites.filter { !defaultIDs.contains($0.id) }
-        favorites = Array((defaultsInOrder + custom).prefix(8))
+        return Self.defaultFavorites + favorites.filter { !defaultIDs.contains($0.id) }
+    }
+
+    func restoreDefaultFavorites() {
+        if !isLoaded { restoredDefaultsBeforeLoad = true }
+        favorites = Self.restoringDefaults(in: favorites)
         scheduleSave()
     }
 
@@ -480,7 +491,18 @@ final class AegisStore: ObservableObject {
     private nonisolated static func read(from url: URL) -> ReadResult {
         do {
             let data = try AegisProfileFiles.read(url)
-            return .loaded(try JSONDecoder().decode(Snapshot.self, from: data))
+            var snap = try JSONDecoder().decode(Snapshot.self, from: data)
+            var history = [AegisHistoryEntry]()
+            var seen = Set<String>()
+            for entry in snap.history {
+                guard let url = URL(string: entry.url), AegisTab.canAutoSave(url),
+                      seen.insert(entry.url).inserted else { continue }
+                history.append(entry)
+                if history.count == historyLimit { break }
+            }
+            let cleaned = history.count != snap.history.count
+            snap.history = history
+            return .loaded(snap, cleaned: cleaned)
         } catch CocoaError.fileReadNoSuchFile {
             return .missing
         } catch {

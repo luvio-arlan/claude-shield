@@ -40,6 +40,7 @@ import WebKit
 
         precondition(AegisTab.canAutoSave(URL(string: "https://example.com/docs")!))
         for blocked in ["https://example.com/%6cogin", "https://example.com/auth/session",
+                        "https://example.org/sso", "https://example.org/auth", "https://example.org/auth%2Fsession",
                         "https://example.com/?value", "https://example.com/#fragment",
                         "https://guest:secret@example.com", "http://192.168.1.1", "file:///tmp/file"] {
             precondition(!AegisTab.canAutoSave(URL(string: blocked)!))
@@ -56,6 +57,12 @@ import WebKit
         precondition(AegisAddress.directURLIfHostLike("127.0.0.1:8080/health")?.absoluteString == "http://127.0.0.1:8080/health")
         precondition(AegisAddress.directURLIfHostLike("claude.ai")?.absoluteString == "https://claude.ai")
         precondition(AegisAddress.directURLIfHostLike("how to use claude") == nil)
+        for input in ["example.org?key=private", "example.org#section", "example.org:8443?key=x"] {
+            precondition(AegisAddress.resolve(input)?.host == "example.org", "Do not send typed URLs to search")
+        }
+        precondition(AegisAddress.resolve("localhost?code=x")?.host == "localhost")
+        precondition(AegisAddress.resolve("[::1]?code=x")?.scheme == "http")
+        precondition(AegisAddress.directURLIfHostLike("example.org words") == nil)
 
         // 4) AegisTimezone legacy synonym canonicalization.
         precondition(AegisTimezone.same("Asia/Saigon", "Asia/Ho_Chi_Minh"))
