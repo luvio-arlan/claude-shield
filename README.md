@@ -87,7 +87,7 @@
 2. 在该目录打开终端，确认下方版本号与下载页一致。命令需要 GitHub CLI。下载 ZIP 时将 `dmg` 改为 `zip`。
 
 ```bash
-TAG=v13.1.2
+TAG=v13.2.0
 (
   set -eu
   FILE="Claude-Shield-$TAG-macOS-arm64.dmg"
