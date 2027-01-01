@@ -105,6 +105,7 @@ fi
 "${SCRIPT_DIR}/verify-release.sh" "${PACKAGE_DIR}"
 mkdir -p "${DIST_DIR}"
 [[ ! -L "${DIST_DIR}" ]] || { echo "Refusing linked dist directory" >&2; exit 1; }
+rm -f "${DIST_DIR}/SHA256SUMS.txt.sig"
 mv -f "${DMG_OUT}" "${ZIP_OUT}" "${PACKAGE_DIR}/SHA256SUMS.txt" "${DIST_DIR}/"
 for old in "${DIST_DIR}"/Claude-Shield-v*-macOS-*.{dmg,zip}; do
   [[ "$old" == "${DIST_DIR}/$(basename "$DMG_OUT")" || "$old" == "${DIST_DIR}/$(basename "$ZIP_OUT")" ]] && continue

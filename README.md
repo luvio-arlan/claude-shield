@@ -38,6 +38,18 @@
 
 <sub>截图使用演示数据。地名和背景只作提示，判断线路请看各通道的核验结果。</sub>
 
+## 更新应用
+
+**从 v13.1.2 或更早版本升级**时，旧版仍显示「前往下载」。请按[下载核验](#下载核验)确认来源，保存工作，退出旧版，将新版本拖入「应用程序」并替换旧版。无需重置配置。
+
+**从 v13.2.0 开始**，线路就绪后可在「防护概览」点「检查更新」。发现新版时，先保存工作，再点「立即更新」。应用会下载、核验、安装并重启。只有点「完整日志」才会打开浏览器。
+
+| 遇到的提示 | 怎么做 |
+| --- | --- |
+| 安装说明 | 退出磁盘映像中的应用，把它复制到可写的「应用程序」文件夹，重新打开后再检查。 |
+| 防护线路尚未就绪 | 先在「防护概览」核验线路。更新检查和下载都经本地闸门，线路变化时会停止安装。 |
+| 无法验证更新签名 | 保留当前版本，稍后重新检查。如果持续出现，请核对[正式版页面](https://github.com/luvio-arlan/claude-shield/releases/latest)。不要安装验证失败的文件。 |
+
 ## 状态与排障
 
 | 看到的情况 | 建议操作 |
@@ -69,7 +81,7 @@
 
 ## 下载核验
 
-当前版本使用临时签名，没有 Apple Developer ID 签名或公证。请手动核验并安装，系统可能提示无法验证开发者。
+应用内更新会自动核验独立发布签名和安装包。以下步骤用于首次安装或从旧版手动升级。当前安装包使用临时代码签名，尚无 Apple Developer ID 签名和公证，macOS 首次打开时可能提示无法验证。
 
 1. 从[正式版页面](https://github.com/luvio-arlan/claude-shield/releases/latest)下载 DMG 或 ZIP，同时下载同版 `SHA256SUMS.txt`，放在同一空目录。
 2. 在该目录打开终端，确认下方版本号与下载页一致。命令需要 GitHub CLI。下载 ZIP 时将 `dmg` 改为 `zip`。
@@ -82,13 +94,18 @@ TAG=v13.1.2
   for item in "$FILE" SHA256SUMS.txt; do
     gh attestation verify "$item" --repo luvio-arlan/claude-shield \
       --source-ref "refs/tags/$TAG" \
-      --signer-workflow luvio-arlan/claude-shield/.github/workflows/release.yml
+      --signer-workflow luvio-arlan/claude-shield/.github/workflows/release.yml \
+      --deny-self-hosted-runners
   done
   shasum -a 256 "$FILE" | grep -Fxf - SHA256SUMS.txt
 )
 ```
 
 两份文件都应通过 GitHub 来源验证，最后一行应显示安装包的 SHA-256 和完整文件名。**任何一步失败或没有匹配行，请停止安装。**
+
+**如果提示「Apple 无法验证」**，先点「完成」。仅在核验通过并信任来源后，打开「系统设置 → 隐私与安全性」，找到 Claude Shield，点「仍要打开」并确认。按钮通常在尝试打开后的一小时内可见。如果系统提示应用已损坏或会损害电脑，请停止安装。详见 [Apple 的安全提示说明](https://support.apple.com/zh-cn/102445)。
+
+想同时核验两个安装包和独立签名，可按[发布核验步骤](./docs/RELEASE.md#下载后核验)操作。
 
 ## 能力边界
 

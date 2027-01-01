@@ -9,11 +9,18 @@ import unittest
 import warnings
 import zipfile
 
-from release_checks import check_archive, check_size, check_layout
+from release_checks import check_archive, check_size, check_layout, check_update_key
 from garden_guard.security_rules import _check_local_links
 
 
 class ReleaseChecks(unittest.TestCase):
+    def test_missing_or_wrong_publisher_key_stops_packaging(self):
+        with self.assertRaises(ValueError):
+            check_update_key(b"unexpected publisher")
+        source = Path(__file__).resolve().parents[1] / "app/Sources/State/UpdateStatement.swift"
+        key = source.read_bytes().split(b'static let publisherKey = "')[1].split(b'"')[0]
+        check_update_key(b"binary" + key + b"\0")
+
     def test_update_limit_is_inclusive(self):
         check_size("ZIP", 42, 42)
         for n in (0, 43):

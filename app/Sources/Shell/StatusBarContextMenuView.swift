@@ -188,17 +188,12 @@ struct StatusBarContextMenuView: View {
             icon = "arrow.down.circle"; title = stage; tint = palette.titaniumAccent; isLoading = true; action = {}
         default:
             if let info = vm.availableUpdate {
-                let canInApp = info.zipDownloadURL != nil
-                icon = "arrow.down.circle.fill"; title = canInApp ? "立即更新" : "前往下载更新"; tint = palette.safeGreen
+                icon = "arrow.down.circle.fill"; title = info.actionTitle; tint = palette.safeGreen
                 badge = StatusBarMenuBadge(text: info.tagName, color: palette.safeGreen, showDot: true)
                 action = {
                     runAfterClose {
-                        if canInApp {
-                            vm.openDashboard(section: .settings, isFirstRun: false)
-                            vm.performUpdate(info)
-                        } else {
-                            vm.openReleasePage(info.htmlURL)
-                        }
+                        vm.openDashboard(section: .settings, isFirstRun: false)
+                        vm.performUpdate(info)
                     }
                 }
             } else if case .upToDate = vm.updatePhase {

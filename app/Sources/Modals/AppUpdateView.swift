@@ -39,7 +39,6 @@ struct AppUpdateView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var entered = ShieldLocal(false)
-    @StateObject private var linkHover = ShieldLocal(false)
     @StateObject private var bgBtnHover = ShieldLocal(false)
 
     private var effectivePhase: AppUpdatePhase { vm.updatePhase }
@@ -80,7 +79,9 @@ struct AppUpdateView: View {
 
     private var subtitleText: String {
         switch effectivePhase {
-        case .checking, .downloading, .idle: return "通过本地闸门下载，安装时会重启防护服务。请先保存工作。"
+        case .idle: return "检查是否有新的正式版本。"
+        case .checking: return "正在检查最新版本。如有更新，将核验发布签名。"
+        case .downloading: return "更新签名已验证。下载完成后将核对文件、安装并重启，请先保存工作。"
         case .installing(_, let stage): return stage
         case .upToDate(let v): return "当前版本 \(v) 已为最新正式版"
         case .failed(let message): return message
@@ -109,11 +110,6 @@ struct AppUpdateView: View {
         case .failed: return "已暂停"
         case .available, .idle: return "0%"
         }
-    }
-
-    private var releaseURL: URL? {
-        effectivePhase.info?.htmlURL
-            ?? URL(string: "https://github.com/\(AppReleaseConfig.githubRepo)/releases/latest")
     }
 
     var body: some View {
@@ -297,24 +293,6 @@ struct AppUpdateView: View {
                     .padding(.top, 26)
             }
 
-            if let url = releaseURL {
-                Button {
-                    ShieldHapticSound.play?(.softTap)
-                    vm.openReleasePage(url)
-                } label: {
-                    Text("下载最新版本")
-                        .font(.system(size: 13.5, weight: .regular))
-                        .underline(true, color: (linkHover.value ? palette.inkPrimary : palette.labelColor).opacity(0.85))
-                        .foregroundColor(linkHover.value ? palette.inkPrimary : palette.labelColor)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(ShieldTonalPressStyle(pressedBrightness: -0.02))
-                .onHover { h in withAnimation(ShieldMotion.hoverEase) { linkHover.value = h } }
-                .padding(.top, 20)
-                .help("在浏览器中打开发布页手动下载最新版本")
-            }
         }
         .padding(.horizontal, 32)
     }
@@ -347,5 +325,32 @@ struct AppUpdateView: View {
                 .contentTransition(.numericText())
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: progressCaption)
         }
+    }
+}
+
+struct UpdateDownloadPercentText: View {
+    @ObservedObject var progressState: UpdateProgressState
+    let prefix: String
+    var body: some View {
+        Text("\(prefix)\(Int((progressState.fraction * 100).rounded()))%")
+    }
+}
+
+struct UpdateDownloadProgressBar: View {
+    @ObservedObject var progressState: UpdateProgressState
+    let isActive: Bool
+    let palette: ShieldPalette
+    let height: CGFloat
+    var body: some View {
+        ShieldMeterBar(
+            value: progressState.fraction,
+            tint: palette.updateProgressStart,
+            palette: palette,
+            height: height,
+            trailingTint: palette.updateProgressEnd,
+            shimmer: true,
+            glowLeadingEdge: true,
+            isActive: isActive
+        )
     }
 }

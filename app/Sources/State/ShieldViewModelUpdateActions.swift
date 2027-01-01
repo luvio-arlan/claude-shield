@@ -68,8 +68,7 @@ extension ShieldViewModel {
         case .downloading, .installing:
             return "点击查看实时更新进度"
         case .available(let info):
-            if info.zipDownloadURL == nil { return "在发布页核验并下载更新" }
-            return "点击下载并安全升级至 \(info.tagName)"
+            return info.installHint
         default:
             guard updateRoute != nil else { return routeUnavailableMessage }
             return "\(updateCadenceLabel)，点击立即检查"
@@ -150,7 +149,7 @@ extension ShieldViewModel {
                         self.updatePhase = .available(info)
                         self.onStatusChange?(self.snapshot, self.purity)
                         if manual {
-                            let action = info.zipDownloadURL == nil ? "请前往发布页核验并下载" : "可在应用内更新"
+                            let action = info.canInstallHere ? "签名已验证，可立即更新" : info.installHint
                             self.showToast("发现新版本 \(info.tagName)，\(action)")
                         }
                     } else if manual {
@@ -166,8 +165,8 @@ extension ShieldViewModel {
                     guard opID == self.updateScheduler.updateOpID, !Task.isCancelled else { return }
                     if !manual { self.updateScheduler.silentCheckTask = nil }
                     if manual {
-                        let msg = (error as? LocalizedError)?.errorDescription ?? "检查更新失败，请确认网络连接"
-                        self.updatePhase = previousAvailable.map { .available($0) } ?? .failed(msg)
+                        let msg = (error as? GitHubUpdater.UpdateError)?.errorDescription ?? "检查更新失败，请确认防护线路后重试"
+                        self.updatePhase = .failed(msg)
                         self.showToast(msg)
                     }
                 }
@@ -182,9 +181,8 @@ extension ShieldViewModel {
 
     func performUpdate(_ info: AppUpdateInfo) {
         guard !updatePhase.isBusy else { return }
-        guard info.zipDownloadURL != nil, GitHubUpdater.currentAppTeamID() != nil else {
-            showToast("请在发布页手动核验并安装")
-            openReleasePage(info.htmlURL)
+        guard info.canInstallHere, GitHubUpdater.canReplaceCurrentApp() else {
+            showToast(GitHubUpdater.UpdateError.readOnlyInstall.errorDescription ?? info.installHint)
             return
         }
         updateScheduler.upToDateResetTask?.cancel()
@@ -198,7 +196,7 @@ extension ShieldViewModel {
         updateScheduler.updateOpID &+= 1
         let opID = updateScheduler.updateOpID
         updateProgress.fraction = 0.0
-        updatePhase = .downloading(info, 0.0)
+        updatePhase = .downloading(info)
         AppUpdateOverlayState.shared.present()
         updateScheduler.activeUpdateTask = Task.detached(priority: .userInitiated) {
             let resolved: AppUpdateInfo
@@ -227,23 +225,23 @@ extension ShieldViewModel {
                         self.dismissedUpdateVersion = nil
                     }
                     self.updateProgress.fraction = 0.0
-                    self.updatePhase = .downloading(latest, 0.0)
+                    self.updatePhase = .downloading(latest)
                 }
             } catch {
                 await MainActor.run {
                     guard opID == self.updateScheduler.updateOpID else { return }
-                    let message = (error as? LocalizedError)?.errorDescription ?? "无法确认最新版本，请检查防护线路后重试"
+                    let message = (error as? GitHubUpdater.UpdateError)?.errorDescription ?? "无法确认最新版本，请检查防护线路后重试"
                     self.updatePhase = .failed(message)
                     self.showToast(message)
                 }
                 return
             }
-            if resolved.zipDownloadURL == nil {
+            if resolved.statement != info.statement || !resolved.canInstallHere {
                 await MainActor.run {
                     guard opID == self.updateScheduler.updateOpID else { return }
                     self.updatePhase = .available(resolved)
                     AppUpdateOverlayState.shared.dismiss()
-                    self.showToast("本版需手动核验，请点击「前往下载」打开发布页")
+                    self.showToast(resolved.canInstallHere ? "新版内容已变化，请核对后重新点击更新" : resolved.installHint)
                 }
                 return
             }

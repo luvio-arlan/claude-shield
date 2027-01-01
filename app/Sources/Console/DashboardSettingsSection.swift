@@ -30,83 +30,96 @@ extension ShieldDashboardView {
         }
     }
 
+    private func updateDetails(_ info: AppUpdateInfo) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(palette.recessedTray)
+                    .frame(width: 36, height: 36)
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundColor(titaniumAccent)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("发现新版本 \(info.tagName)")
+                        .font(ShieldType.bodyMedium)
+                        .foregroundColor(inkPrimary)
+                    ShieldTitleBadge(
+                        text: "\(AppReleaseConfig.shortDisplayVersion) → \(info.tagName)",
+                        tone: .info,
+                        dot: false,
+                        palette: palette
+                    )
+                    Text(info.formattedSize)
+                        .font(ShieldType.caption2Medium)
+                        .foregroundColor(subtleLabelColor)
+                }
+                if vm.updatePhase.isBusy {
+                    Group {
+                        switch vm.updatePhase {
+                        case .downloading:
+                            UpdateDownloadPercentText(progressState: vm.updateProgress, prefix: "正在下载安装包… ")
+                        case .installing(_, let stage):
+                            Text(stage)
+                        default:
+                            Text("正在准备更新…")
+                        }
+                    }
+                    .font(ShieldType.captionRegular)
+                    .foregroundColor(labelColor)
+                    .lineLimit(1)
+                } else {
+                    Label(info.installHint, systemImage: info.canInstallHere ? "checkmark.seal.fill" : "info.circle")
+                        .font(ShieldType.captionRegular)
+                        .foregroundColor(info.canInstallHere ? palette.safeGreen : labelColor)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func updateActions(_ info: AppUpdateInfo) -> some View {
+        if vm.updatePhase.isBusy {
+            ShieldSecondaryButton(title: "查看更新进度", icon: "arrow.up.left.and.arrow.down.right", height: 32, palette: palette) {
+                AppUpdateOverlayState.shared.present()
+            }
+        } else {
+            HStack(spacing: 8) {
+                ShieldSecondaryButton(title: "重新检测", icon: "arrow.clockwise", palette: palette) {
+                    vm.checkForUpdates(manual: true)
+                }
+                .help("忽略本地缓存，立即向 GitHub 拉取最新版本")
+                ShieldSecondaryButton(title: "完整日志", palette: palette) {
+                    vm.openReleasePage(info.htmlURL)
+                }
+                ShieldPrimaryButton(
+                    title: info.actionTitle,
+                    icon: info.canInstallHere ? "arrow.down.to.line" : "info.circle",
+                    palette: palette
+                ) {
+                    vm.performUpdate(info)
+                }
+            }
+        }
+    }
+
     @ViewBuilder
     var settingsUpdateCard: some View {
         if let info = vm.updatePhase.info {
             ShieldCard(palette: palette, padding: 18, radius: 16, tintBorder: titaniumAccent.opacity(0.32)) {
                 VStack(alignment: .leading, spacing: 12) {
-                    HStack(alignment: .center, spacing: 12) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(palette.recessedTray)
-                                .frame(width: 36, height: 36)
-                            Image(systemName: "arrow.down.circle.fill")
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundColor(titaniumAccent)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 12) {
+                            updateDetails(info).fixedSize()
+                            Spacer(minLength: 10)
+                            updateActions(info).fixedSize()
                         }
-
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                Text("发现新版本 \(info.tagName)")
-                                    .font(ShieldType.bodyMedium)
-                                    .foregroundColor(inkPrimary)
-                                ShieldTitleBadge(
-                                    text: "\(AppReleaseConfig.shortDisplayVersion) → \(info.tagName)",
-                                    tone: .info,
-                                    dot: false,
-                                    palette: palette
-                                )
-                                if let size = info.formattedSize {
-                                    Text(size)
-                                        .font(ShieldType.caption2Medium)
-                                        .foregroundColor(subtleLabelColor)
-                                }
-                            }
-                            if vm.updatePhase.isBusy {
-                                Group {
-                                    switch vm.updatePhase {
-                                    case .downloading:
-                                        DashboardDownloadPercentText(progressState: vm.updateProgress, prefix: "正在下载安装包… ")
-                                    case .installing(_, let stage):
-                                        Text(stage)
-                                    default:
-                                        Text("正在准备更新…")
-                                    }
-                                }
-                                .font(ShieldType.captionRegular)
-                                .foregroundColor(labelColor)
-                                .lineLimit(1)
-                            } else if info.highlights.isEmpty {
-                                Text(info.notesSummary)
-                                    .font(ShieldType.captionRegular)
-                                    .foregroundColor(labelColor)
-                                    .lineLimit(2)
-                            }
-                        }
-
-                        Spacer(minLength: 10)
-
-                        if vm.updatePhase.isBusy {
-                            ShieldSecondaryButton(title: "查看更新进度", icon: "arrow.up.left.and.arrow.down.right", height: 32, palette: palette) {
-                                AppUpdateOverlayState.shared.present()
-                            }
-                        } else {
-                            HStack(spacing: 8) {
-                                ShieldSecondaryButton(title: "重新检测", icon: "arrow.clockwise", palette: palette) {
-                                    vm.checkForUpdates(manual: true)
-                                }
-                                .help("忽略本地缓存，立即向 GitHub 拉取最新版本")
-                                ShieldSecondaryButton(title: "完整日志", palette: palette) {
-                                    vm.openReleasePage(info.htmlURL)
-                                }
-                                ShieldPrimaryButton(
-                                    title: info.zipDownloadURL != nil ? "立即更新" : "前往下载",
-                                    icon: info.zipDownloadURL != nil ? "arrow.down.to.line" : "safari",
-                                    palette: palette
-                                ) {
-                                    vm.performUpdate(info)
-                                }
-                            }
+                        VStack(alignment: .leading, spacing: 12) {
+                            updateDetails(info)
+                            updateActions(info).frame(maxWidth: .infinity, alignment: .trailing)
                         }
                     }
 
@@ -149,10 +162,11 @@ extension ShieldDashboardView {
                     }
 
                     if case .downloading = vm.updatePhase {
-                        DashboardDownloadProgressBar(
+                        UpdateDownloadProgressBar(
                             progressState: vm.updateProgress,
                             isActive: vm.isDashboardVisible,
-                            palette: palette
+                            palette: palette,
+                            height: 6
                         )
                     } else if case .installing = vm.updatePhase {
                         ShieldMeterBar(
@@ -197,12 +211,6 @@ extension ShieldDashboardView {
                 },
                 onDismiss: { vm.dismissUpdateError() }
             )
-            if let latest = URL(string: "https://github.com/\(AppReleaseConfig.githubRepo)/releases/latest") {
-                ShieldSecondaryButton(title: "用默认浏览器打开正式版页面", icon: "arrow.up.right.square", palette: palette) {
-                    vm.openReleasePage(latest)
-                }
-                .help("浏览器使用自己的网络设置。下载后请先核验安装包。")
-            }
         }
     }
 
@@ -210,7 +218,7 @@ extension ShieldDashboardView {
         switch vm.updatePhase {
         case .checking: return "检查中"
         case .upToDate: return "已是最新"
-        case .available(let info): return info.zipDownloadURL == nil ? "下载 \(info.tagName)" : "升级 \(info.tagName)"
+        case .available(let info): return info.canInstallHere ? "升级 \(info.tagName)" : info.actionTitle
         case .downloading: return "下载中"
         case .installing: return "安装中"
         case .idle, .failed: return "检查更新"
@@ -667,31 +675,5 @@ extension ShieldDashboardView {
                 )
             }
         }
-    }
-}
-
-private struct DashboardDownloadPercentText: View {
-    @ObservedObject var progressState: UpdateProgressState
-    let prefix: String
-    var body: some View {
-        Text("\(prefix)\(Int((progressState.fraction * 100).rounded()))%")
-    }
-}
-
-private struct DashboardDownloadProgressBar: View {
-    @ObservedObject var progressState: UpdateProgressState
-    let isActive: Bool
-    let palette: ShieldPalette
-    var body: some View {
-        ShieldMeterBar(
-            value: progressState.fraction,
-            tint: palette.updateProgressStart,
-            palette: palette,
-            height: 6,
-            trailingTint: palette.updateProgressEnd,
-            shimmer: true,
-            glowLeadingEdge: true,
-            isActive: isActive
-        )
     }
 }

@@ -10,7 +10,8 @@
 ./scripts/shield.sh audit           # Check both lockfiles against RustSec
 ./scripts/shield.sh test            # Full blocking gate (scripts/check.sh)
 ./scripts/shield.sh build [X.Y.Z]   # Test, package and verify the DMG and ZIP
-./scripts/shield.sh release <X.Y.Z> # Version sync, changelog, gate, tag & push
+./scripts/shield.sh release <X.Y.Z> # Gate, push, verify cloud build, sign and publish
+./scripts/shield.sh publish <X.Y.Z> # Resume an existing draft on the publisher Mac
 ./scripts/shield.sh clean           # Purge local target/, dist/ & tool caches
 ./scripts/shield.sh hooks           # Enable .githooks
 ```

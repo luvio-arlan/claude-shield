@@ -51,6 +51,24 @@ shield_swiftc() {
     "${sources[@]}" ${link[@]+"${link[@]}"}
 }
 
+compile_update_signer() {
+  swiftc -target "${TOOLCHAIN_ARCH}-apple-macos${SHIELD_MIN_MACOS}" \
+    "${TOOLCHAIN_ROOT}/app/Sources/State/UpdateStatement.swift" \
+    "${TOOLCHAIN_ROOT}/scripts/UpdateSigner.swift" -o "$1"
+}
+
+compile_updater_test() {
+  swiftc -target "${TOOLCHAIN_ARCH}-apple-macos${SHIELD_MIN_MACOS}" \
+    "${TOOLCHAIN_ROOT}/app/Sources/State/Models.swift" \
+    "${TOOLCHAIN_ROOT}/app/Sources/State/GateUpdates.swift" \
+    "${TOOLCHAIN_ROOT}/app/Sources/State/AppVersion.swift" \
+    "${TOOLCHAIN_ROOT}/app/Sources/State/UpdateRoute.swift" \
+    "${TOOLCHAIN_ROOT}/app/Sources/State/UpdateStatement.swift" \
+    "${TOOLCHAIN_ROOT}/app/Sources/State/UpdateCandidate.swift" \
+    "${TOOLCHAIN_ROOT}/app/Sources/State/Updater.swift" \
+    "${TOOLCHAIN_ROOT}/app/Tests/$1.swift" -o "$2"
+}
+
 # Standalone model tests share the app deployment target without linking its entry point.
 shield_gate_tests() (
   local tmp_gate
@@ -68,14 +86,10 @@ shield_gate_tests() (
     "${TOOLCHAIN_ROOT}/app/Tests/SetupFormTests.swift" \
     "${TOOLCHAIN_ROOT}/app/Tests/GateUpdateTests.swift" -o "${tmp_gate}/gate-tests"
   "${tmp_gate}/gate-tests"
-  swiftc -target "${TOOLCHAIN_ARCH}-apple-macos${SHIELD_MIN_MACOS}" \
-    "${TOOLCHAIN_ROOT}/app/Sources/State/Models.swift" \
-    "${TOOLCHAIN_ROOT}/app/Sources/State/GateUpdates.swift" \
-    "${TOOLCHAIN_ROOT}/app/Sources/State/AppVersion.swift" \
-    "${TOOLCHAIN_ROOT}/app/Sources/State/UpdateRoute.swift" \
-    "${TOOLCHAIN_ROOT}/app/Sources/State/Updater.swift" \
-    "${TOOLCHAIN_ROOT}/app/Tests/UpdaterTests.swift" -o "${tmp_gate}/updater-tests"
+  compile_updater_test UpdaterTests "${tmp_gate}/updater-tests"
   "${tmp_gate}/updater-tests"
+  compile_update_signer "${tmp_gate}/update-signer"
+  compile_updater_test SignedUpdateSmoke "${tmp_gate}/update-smoke"
   swiftc -target "${TOOLCHAIN_ARCH}-apple-macos${SHIELD_MIN_MACOS}" -framework JavaScriptCore \
     "${TOOLCHAIN_ROOT}/app/Tests/PhonePageTests.swift" -o "${tmp_gate}/phone-tests"
   "${tmp_gate}/phone-tests" "${TOOLCHAIN_ROOT}/core/assets/phone-check.html"

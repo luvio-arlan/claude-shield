@@ -422,8 +422,8 @@ struct ShieldPopoverView: View {
                     if vm.updatePhase.isBusy {
                         Group {
                             switch vm.updatePhase {
-                            case .downloading(_, let progress):
-                                Text("正在下载安装包… \(Int(progress * 100))%")
+                            case .downloading:
+                                UpdateDownloadPercentText(progressState: vm.updateProgress, prefix: "正在下载… ")
                             case .installing(_, let stage):
                                 Text(stage)
                             default:
@@ -433,8 +433,8 @@ struct ShieldPopoverView: View {
                         .font(ShieldType.caption2Medium)
                         .foregroundColor(labelColor)
                         .lineLimit(1)
-                    } else if let size = info.formattedSize {
-                        Text("当前 \(AppReleaseConfig.shortDisplayVersion) · \(size)")
+                    } else {
+                        Text(info.canInstallHere ? "签名已验证 · \(info.formattedSize)" : "请先移到「应用程序」")
                             .font(ShieldType.caption2Medium)
                             .foregroundColor(palette.subtleLabelColor)
                             .lineLimit(1)
@@ -470,12 +470,10 @@ struct ShieldPopoverView: View {
                     .help("重新检测最新版本")
 
                     Button(action: {
-                        if info.zipDownloadURL != nil {
-                            vm.openDashboard(section: .settings, isFirstRun: false)
-                        }
+                        vm.openDashboard(section: .settings, isFirstRun: false)
                         vm.performUpdate(info)
                     }) {
-                        Text(info.zipDownloadURL != nil ? "立即更新" : "前往下载")
+                        Text(info.actionTitle)
                             .font(ShieldType.caption2Semibold)
                             .foregroundColor(palette.primaryCTAForeground)
                             .padding(.horizontal, 9)
@@ -518,17 +516,9 @@ struct ShieldPopoverView: View {
                 }
             }
 
-            if case .downloading(_, let progress) = vm.updatePhase {
-                ShieldMeterBar(
-                    value: progress,
-                    tint: palette.updateProgressStart,
-                    palette: palette,
-                    height: 4.5,
-                    trailingTint: palette.updateProgressEnd,
-                    shimmer: true,
-                    glowLeadingEdge: true,
-                    isActive: vm.isPopoverVisible
-                )
+            if case .downloading = vm.updatePhase {
+                UpdateDownloadProgressBar(progressState: vm.updateProgress, isActive: vm.isPopoverVisible,
+                                          palette: palette, height: 4.5)
             } else if case .installing = vm.updatePhase {
                 ShieldMeterBar(
                     value: 1.0,

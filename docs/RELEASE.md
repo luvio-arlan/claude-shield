@@ -31,9 +31,19 @@
 ## 正式发布
 
 1. 在 `main` 写好并提交本版更新说明。确认工作区干净、本地已包含远端最新提交、目标标签尚未使用。应用内会摘取前四条更新，优先写用户能感受到的变化。可用 `- **短标题** 具体变化`，标题和正文之间留一个空格。
-2. 运行 `./scripts/shield.sh release X.Y.Z`。脚本同步版本，执行质量检查，创建提交和带注释的标签，原子推送。加 `--dry-run` 可预演，版本改动会保留。
-3. 确认同一提交的 [CI](../.github/workflows/ci.yml) 和 [Release](../.github/workflows/release.yml) 均通过。云端在签名前审计依赖，打包后核对草稿的文件名、数量、大小和摘要，版本高于现有正式版才发布。
-4. 若构建机排队超时，先等[现有重试流程](../.github/workflows/requeue-on-runner-timeout.yml)结束。基础设施故障可重跑，修改源码须使用新标签。
+2. 在已登录 GitHub CLI 的发布 Mac 上运行 `./scripts/shield.sh release X.Y.Z`。脚本先自检密钥，再同步版本，执行质量检查，创建提交和带注释的标签并原子推送。加 `--dry-run` 可在其他 Mac 预演，版本改动会保留。
+3. 保持终端打开，等待同一提交的 [CI](../.github/workflows/ci.yml) 和 [Release](../.github/workflows/release.yml) 通过。云端审计依赖、打包、验证并生成来源证明，只上传三份文件到草稿。
+4. [发布脚本](../scripts/publish_release.py)在本机核对提交、标签、更新说明、文件和构建记录，验证三个文件来自同一次 GitHub 托管构建。再用发布密钥签署清单，运行[应用内更新测试](../app/Tests/SignedUpdateSmoke.swift)，上传第四份文件 `SHA256SUMS.txt.sig`。再次核对四份文件和最新版本后才会公开。
+
+**中断后继续**。若构建机排队超时，先等[现有重试流程](../.github/workflows/requeue-on-runner-timeout.yml)结束。确认仍为草稿，在同一提交运行 `./scripts/shield.sh publish X.Y.Z`。已有签名会重新验证，不能覆盖。基础设施故障可重跑，修改源码须使用新标签。正式发布后请勿编辑说明或替换文件，内容变动会使签名失效。
+
+## 独立更新签名
+
+发布 Mac 使用 [Secure Enclave P-256](https://developer.apple.com/documentation/cryptokit/secureenclave/p256/signing/privatekey)。私钥留在设备上，密封引用位于 `~/Library/Application Support/Claude Shield Release/update-v1.sealed`，目录权限 700，文件权限 600。保留这台 Mac 和密封引用，勿将引用放进仓库、构建产物或 GitHub Secrets。运行 `./scripts/update-signature.sh check` 可检查密钥是否与内置公钥匹配。
+
+[签名格式](../app/Sources/State/UpdateStatement.swift)绑定产品、仓库、平台、标签、ZIP 字节数、更新说明摘要及两行 SHA-256 清单。签名为 64 字节。应用只信任内置公钥，拒绝降级和缺少签名的新版。已用 Developer ID 安装的客户端还会核对原团队身份。
+
+更换发布设备前，请用旧密钥签署包含新公钥的过渡版本，并验证升级路径。若原设备或密封引用丢失，旧客户端无法信任新密钥，用户需要重新核验并手动安装。密钥疑似泄露时立即暂停发布并通知用户。
 
 ## 下载后核验
 
@@ -48,16 +58,20 @@
   echo "下载目录 $OUT"
   gh release view --json tagName,isDraft,isPrerelease
   gh release download "$TAG" --dir "$OUT"
-  for file in "$OUT"/*; do
+  for file in "$OUT/Claude-Shield-$TAG-macOS-arm64."{dmg,zip} "$OUT/SHA256SUMS.txt"; do
     gh attestation verify "$file" --repo luvio-arlan/claude-shield \
       --source-ref "refs/tags/$TAG" --source-digest "$REV" \
-      --signer-workflow luvio-arlan/claude-shield/.github/workflows/release.yml
+      --signer-workflow luvio-arlan/claude-shield/.github/workflows/release.yml \
+      --deny-self-hosted-runners
   done
-  ./scripts/verify-release.sh "$OUT"
+  ./scripts/update-signature.sh verify "$OUT"
+  ./scripts/verify-release.sh "$OUT" --static
+  gh api "repos/luvio-arlan/claude-shield/releases/tags/$TAG" > "$OUT/release.json"
+  ./scripts/test-signed-update.sh "$OUT" "$OUT/release.json"
 )
 ```
 
-先确认 Latest 标签符合预期。脚本检查 SHA-256、只读挂载 DMG，并核对签名、架构、版本、最低系统和核心摘要。只对受信来源的安装包执行此步骤，其中包含一次核心版本查询。
+先确认 Latest 标签符合预期。公开验证只需要对应版本的可信源码和公钥。脚本检查 SHA-256、只读挂载 DMG，核对签名、架构、版本、最低系统和核心摘要。更新测试使用临时应用目录，模拟启动成功和失败，不运行下载的程序。
 
 ## 回滚
 
@@ -65,7 +79,7 @@
 
 ## 签名与公证
 
-未配置凭据时使用临时签名。配置不完整、签名或公证失败时停止发布。GitHub 来源证明不能替代 Apple 公证。
+未配置 Apple 凭据时使用临时代码签名。配置不完整、签名或公证失败时停止发布。独立更新签名和 GitHub 来源证明都不能替代 Apple 公证。要减少首次安装时的系统警告，需完成 Developer ID 签名、公证和票据装订。
 
 | 用途 | GitHub Secrets | 本机 |
 | --- | --- | --- |

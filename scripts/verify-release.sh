@@ -72,5 +72,8 @@ for folder in "$work/zip" "$volume"; do
   [[ "$digest" == "$(shasum -a 256 "$core" | awk '{print $1}')" ]]
 done
 diff -qr "$work/zip/Claude Shield.app" "$volume/Claude Shield.app"
-[[ "$("$work/zip/Claude Shield.app/Contents/MacOS/claude-shield-core" --version)" == "claude-shield-core $version" ]]
+# The build and CI always test the CLI. The publisher Mac only inspects downloaded binaries.
+if [[ "${2:-}" != --static ]]; then
+  [[ "$("$work/zip/Claude Shield.app/Contents/MacOS/claude-shield-core" --version)" == "claude-shield-core $version" ]]
+fi
 echo "Verified matching DMG and ZIP contents, arm64, signatures, versions, deployment targets, build paths, icons and embedded core."

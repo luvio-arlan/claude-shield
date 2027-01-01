@@ -3,12 +3,24 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 from pathlib import Path, PurePosixPath
+import re
 import stat
 import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+def check_update_key(executable: bytes) -> None:
+    source = ROOT / "app/Sources/State/UpdateStatement.swift"
+    keys = re.findall(rb'static let publisherKey = "([A-Za-z0-9+/=]+)"', source.read_bytes())
+    if len(keys) != 1 or keys[0] not in executable:
+        raise ValueError("Missing embedded update verification key")
+    point = base64.b64decode(keys[0], validate=True)
+    if len(point) != 65 or point[0] != 4:
+        raise ValueError("Invalid P-256 public key encoding")
 
 
 def check_size(name: str, size: int, limit: int) -> None:
@@ -109,6 +121,7 @@ def verify(dmg: Path, archive: Path, sums: Path) -> None:
         files[app + "Resources/" + path.name] = path.read_bytes()
     with zipfile.ZipFile(archive) as package:
         check_archive(package, files, executables)
+        check_update_key(package.read(app + "MacOS/ClaudeShield"))
     print("Verified updater compatibility, package inventory, permissions and bundled artwork.")
 
 

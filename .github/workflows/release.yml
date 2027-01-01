@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Release tag to build and publish (e.g. v12.0.0)"
+        description: "Release tag to build and stage for the publisher Mac"
         required: true
         type: string
       macos_image:
@@ -28,7 +28,7 @@ concurrency:
 
 jobs:
   build-macos:
-    name: macOS arm64 Gate, Package, Smoke Test & Publish
+    name: macOS arm64 Gate, Package, Smoke Test & Draft
     runs-on: ${{ inputs.macos_image || 'macos-15' }}
     permissions:
       contents: write
@@ -39,7 +39,7 @@ jobs:
       TAG: ${{ inputs.release_tag || github.ref_name }}
     steps:
       - name: Validate release tag
-        run: '[[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]'
+        run: '[[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$GITHUB_REF" == "refs/tags/$TAG" ]]'
 
       - name: Checkout release tag
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -156,7 +156,7 @@ jobs:
             dist/SHA256SUMS.txt
           create-storage-record: false
 
-      - name: Publish verified release
+      - name: Stage verified files for independent signing
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -164,6 +164,7 @@ jobs:
           notes="$RUNNER_TEMP/release-notes.md"
           if gh release view "$TAG" >/dev/null 2>&1; then
             test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true
+            test "$(gh release view "$TAG" --json assets --jq '[.assets[] | select(.name == "SHA256SUMS.txt.sig")] | length')" = 0
             gh release edit "$TAG" --notes-file "$notes"
           else
             gh release create "$TAG" --verify-tag --draft --title "Claude Shield $TAG" --notes-file "$notes"
@@ -195,5 +196,4 @@ jobs:
           if version(sys.argv[1]) <= version(sys.argv[2]):
               sys.exit("Refusing to replace a newer or equal release")
           PYTHON
-          gh release edit "${TAG}" --draft=false --latest
-          echo "Published Claude Shield ${TAG} successfully."
+          echo "Verified draft for ${TAG}. Only the publisher Mac signs and makes it public."

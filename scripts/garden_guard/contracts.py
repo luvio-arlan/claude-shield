@@ -292,6 +292,9 @@ def _scan_tracked_signing_secrets(errors: list[str]) -> None:
     tracked = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=False).stdout.split()
     for rel in tracked:
         path = ROOT / rel
+        if path.suffix.lower() == ".sealed":
+            errors.append(fail("NO_SIGNING_SECRETS", "Sealed update key reference in Git.", "Keep it on the publisher Mac."))
+            continue
         if rel in exempt or not path.is_file() or path.suffix in {".png", ".icns", ".jpg", ".mp4", ".lock"}:
             continue
         m = secret_re.search(read_text(path))

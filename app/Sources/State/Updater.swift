@@ -4,7 +4,7 @@ import Darwin
 import Security
 import os
 
-// MARK: - GitHub Auto-Updater (Zero-Dependency, Proxy-Aware, SHA-256 Verified)
+// MARK: - GitHub Auto-Updater (Pinned P-256 publisher, gated downloads, SHA-256)
 
 extension AppReleaseConfig {
     static let githubRepo = "luvio-arlan/claude-shield"
@@ -58,35 +58,17 @@ struct AppUpdateHighlight: Equatable, Sendable {
     let detail: String?
 }
 
-struct AppUpdateInfo: Equatable, Sendable {
-    let version: String
-    let tagName: String
-    let title: String
-    let notesSummary: String
-    let highlights: [AppUpdateHighlight]
-    let htmlURL: URL
-    let zipDownloadURL: URL?
-    let zipAssetName: String?
-    let zipSize: Int
-    let checksumURL: URL?
-
-    var formattedSize: String? {
-        guard zipSize > 0 else { return nil }
-        return ByteCountFormatter.string(fromByteCount: Int64(zipSize), countStyle: .file)
-    }
-}
-
 enum AppUpdatePhase: Equatable {
     case idle, checking
     case upToDate(String)
     case available(AppUpdateInfo)
-    case downloading(AppUpdateInfo, Double)
+    case downloading(AppUpdateInfo)
     case installing(AppUpdateInfo, String)
     case failed(String)
 
     var info: AppUpdateInfo? {
         switch self {
-        case .available(let i), .downloading(let i, _), .installing(let i, _): return i
+        case .available(let i), .downloading(let i), .installing(let i, _): return i
         default: return nil
         }
     }
@@ -147,8 +129,8 @@ private final class DownloadProgressBridge: NSObject, URLSessionDownloadDelegate
             takeContinuationOnce()?.resume(throwing: GitHubUpdater.UpdateError.invalidResponse)
             return
         }
-        guard totalBytesExpectedToWrite > 0 else { return }
-        let pct = min(1.0, max(0.0, Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)))
+        // The signed size stays available even for a chunked download.
+        let pct = min(1.0, max(0.0, Double(totalBytesWritten) / Double(expectedSize)))
         let now = CFAbsoluteTimeGetCurrent()
         let emitted: Double? = stateLock.withLock {
             let clamped = max(lastReportedPct, pct)
@@ -195,8 +177,8 @@ private final class TrustedRedirectDelegate: NSObject, URLSessionTaskDelegate, @
 enum GitHubUpdater {
     enum UpdateError: LocalizedError {
         case routeChanged
-        case invalidURL, untrustedDownloadHost, httpStatus(Int), noZipAsset, invalidResponse
-        case missingChecksumAsset, checksumVerificationFailed, checksumMismatch
+        case invalidURL, untrustedDownloadHost, httpStatus(Int), invalidResponse
+        case unverifiedRelease, readOnlyInstall, checksumMismatch
         case extractFailed, appNotFoundInArchive, bundleIdentifierMismatch, signatureVerificationFailed
 
         var errorDescription: String? {
@@ -206,11 +188,10 @@ enum GitHubUpdater {
             case .invalidResponse: return "更新信息不完整或格式异常，请稍后重试"
             case .untrustedDownloadHost: return "更新下载地址不在受信任的 GitHub 域名白名单中，已中止更新"
             case .httpStatus(let code): return "GitHub 接口返回异常（HTTP \(code)）"
-            case .noZipAsset: return "该版本未附带 macOS ZIP 安装包，请前往 GitHub 手动下载"
-            case .missingChecksumAsset: return "该版本缺少安装包校验清单，为保障安全已暂停自动更新，可前往 GitHub 手动下载"
-            case .checksumVerificationFailed: return "暂时无法核对安装包完整性，已中止更新，稍后重试即可"
+            case .unverifiedRelease: return "无法验证更新签名或发布清单，已停止更新。当前版本仍可使用。"
+            case .readOnlyInstall: return "应用所在位置不可写，请移到「应用程序」文件夹后重新打开。"
             case .checksumMismatch: return "安装包完整性核对未通过，已中止更新以保障安全"
-            case .extractFailed: return "解压更新包失败，请重试或前往 GitHub 手动下载"
+            case .extractFailed: return "解压更新包失败，请检查磁盘空间后重试"
             case .appNotFoundInArchive: return "更新包中未找到 Claude Shield.app"
             case .bundleIdentifierMismatch: return "更新包 Bundle ID 或版本校验不匹配，已中止替换"
             case .signatureVerificationFailed: return "新版本应用签名核对未通过，已中止替换以保障安全"
@@ -232,7 +213,30 @@ enum GitHubUpdater {
             || host == "github-releases.githubusercontent.com"
     }
 
-    static func currentAppTeamID() -> String? {
+    enum InstalledIdentity: Equatable {
+        case adHoc
+        case developer(String)
+
+        init?(flags: UInt32, team: String?) {
+            if SecCodeSignatureFlags(rawValue: flags).contains(.adhoc), team == nil {
+                self = .adHoc
+            } else if !SecCodeSignatureFlags(rawValue: flags).contains(.adhoc),
+                      let team, team.range(of: #"\A[A-Z0-9]{10}\z"#, options: .regularExpression) != nil {
+                self = .developer(team)
+            } else {
+                return nil
+            }
+        }
+
+        var teamID: String? {
+            if case let .developer(team) = self { return team }
+            return nil
+        }
+    }
+
+    static func currentAppTeamID() -> String? { currentIdentity()?.teamID }
+
+    static func currentIdentity() -> InstalledIdentity? {
         var code: SecCode?
         guard SecCodeCopySelf(SecCSFlags(), &code) == errSecSuccess, let code else { return nil }
         var staticCode: SecStaticCode?
@@ -240,33 +244,25 @@ enum GitHubUpdater {
         var infoCF: CFDictionary?
         guard SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &infoCF) == errSecSuccess,
               let info = infoCF as? [String: Any],
-              let team = info[kSecCodeInfoTeamIdentifier as String] as? String,
-              team.range(of: #"\A[A-Z0-9]{10}\z"#, options: .regularExpression) != nil else { return nil }
-        return team
+              let flags = info[kSecCodeInfoFlags as String] as? NSNumber else { return nil }
+        return InstalledIdentity(flags: flags.uint32Value, team: info[kSecCodeInfoTeamIdentifier as String] as? String)
     }
 
-    private static func hasEscapingSymlink(in root: URL) -> Bool {
-        let fm = FileManager.default
-        let rootResolved = root.resolvingSymlinksInPath().standardizedFileURL.path
-        let prefix = rootResolved.hasSuffix("/") ? rootResolved : rootResolved + "/"
-        guard let enumerator = fm.enumerator(
-            at: root, includingPropertiesForKeys: [.isSymbolicLinkKey], options: []
-        ) else { return true }
-        for case let entry as URL in enumerator {
-            guard (try? entry.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true else { continue }
-            let target = entry.resolvingSymlinksInPath().standardizedFileURL.path
-            if target != rootResolved && !target.hasPrefix(prefix) { return true }
-            guard let rawDest = try? fm.destinationOfSymbolicLink(atPath: entry.path) else { return true }
-            let lexical: String
-            if rawDest.hasPrefix("/") {
-                lexical = URL(fileURLWithPath: rawDest).standardizedFileURL.path
-            } else {
-                let parentResolved = entry.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
-                lexical = parentResolved.appendingPathComponent(rawDest).standardizedFileURL.path
+    // Release archives have no links. Reject internal as well as escaping links and special files.
+    static func hasEscapingSymlink(in root: URL) -> Bool {
+        var failed = false
+        guard let items = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil,
+                                                         errorHandler: { _, _ in failed = true; return false }) else { return true }
+        for case let url as URL in items {
+            var item = stat()
+            guard lstat(url.path, &item) == 0, item.st_uid == geteuid(), item.st_mode & 0o7022 == 0 else { return true }
+            switch item.st_mode & S_IFMT {
+            case S_IFREG: if item.st_nlink != 1 { return true }
+            case S_IFDIR: break
+            default: return true
             }
-            if lexical != rootResolved && !lexical.hasPrefix(prefix) { return true }
         }
-        return false
+        return failed
     }
 
     private static func fetchData(url: URL, accept: String?, route: UpdateRoute, limit: Int) async throws -> Data {
@@ -395,54 +391,11 @@ enum GitHubUpdater {
             throw UpdateError.invalidURL
         }
         let data = try await fetchData(url: url, accept: "application/vnd.github+json", route: route, limit: 1_048_576)
-        return try updateInfo(for: JSONDecoder().decode(GitHubRelease.self, from: data),
-                              signed: currentAppTeamID() != nil && canReplaceCurrentApp())
-    }
-
-    static func updateInfo(for release: GitHubRelease, signed: Bool) throws -> AppUpdateInfo? {
-        let tag = release.tag_name
-        let root = "https://github.com/\(AppReleaseConfig.githubRepo)/releases"
-        guard release.draft == false, release.prerelease == false,
-              tag.range(of: #"\Av[0-9]+(\.[0-9]+){2}\z"#, options: .regularExpression) != nil,
-              tag.dropFirst().split(separator: ".").allSatisfy({ Int($0) != nil }),
-              release.html_url == "\(root)/tag/\(tag)",
-              let htmlURL = URL(string: release.html_url) else { throw UpdateError.invalidResponse }
-        guard AppReleaseConfig.isVersion(tag, newerThan: AppReleaseConfig.currentVersion) else { return nil }
-        func asset(named name: String) -> GitHubReleaseAsset? {
-            let matches = release.assets.filter { $0.name == name }
-            let limit = name == "SHA256SUMS.txt" ? 65_536 : 64 * 1024 * 1024
-            guard matches.count == 1, let item = matches.first, (1...limit).contains(item.size),
-                  item.browser_download_url == "\(root)/download/\(tag)/\(name)" else { return nil }
-            return item
-        }
-        let zip = asset(named: "Claude-Shield-\(tag)-macOS-\(AppReleaseConfig.currentArch).zip")
-        let checksum = asset(named: "SHA256SUMS.txt")
-        let notes = parseReleaseNotes(release.body)
-        return AppUpdateInfo(
-            version: AppReleaseConfig.normalizedVersion(tag), tagName: tag,
-            title: release.name.flatMap { $0.isEmpty ? nil : $0 } ?? tag,
-            notesSummary: notes.summary, highlights: notes.highlights, htmlURL: htmlURL,
-            zipDownloadURL: signed && checksum != nil ? zip.flatMap { URL(string: $0.browser_download_url) } : nil,
-            zipAssetName: zip?.name, zipSize: zip?.size ?? 0,
-            checksumURL: checksum.flatMap { URL(string: $0.browser_download_url) }
-        )
-    }
-
-    static func expectedDigest(for assetName: String, in manifest: String) -> String? {
-        var digest: String?
-        for line in manifest.components(separatedBy: .newlines) {
-            let parts = line.split(whereSeparator: { $0.isWhitespace })
-            guard parts.count >= 2 else { continue }
-            var name = String(parts[1])
-            if name.hasPrefix("*") { name.removeFirst() }
-            if name.hasPrefix("./") { name.removeFirst(2) }
-            guard name == assetName else { continue }
-            let hash = String(parts[0]).lowercased()
-            guard parts.count == 2, digest == nil, hash.utf8.count == 64,
-                  hash.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return nil }
-            digest = hash
-        }
-        return digest
+        let release = try JSONDecoder().decode(GitHubRelease.self, from: data)
+        guard let candidate = try UpdateCandidate(release: release) else { return nil }
+        async let sums = fetchData(url: candidate.checksumURL, accept: nil, route: route, limit: candidate.checksumSize)
+        async let signature = fetchData(url: candidate.signatureURL, accept: nil, route: route, limit: UpdateStatement.signatureLength)
+        return try await candidate.authenticate(checksums: sums, signature: signature)
     }
 
     private static let log = Logger(subsystem: "com.local.claude.shield", category: "Updater")
@@ -516,23 +469,57 @@ enum GitHubUpdater {
         return true
     }
 
-    private static func verifyBundleSignature(_ appURL: URL, teamID: String) async throws {
-        var appArgs = ["--verify", "--deep", "--strict"]
-        appArgs += ["-R", "anchor apple generic and identifier \"com.local.claude.shield\" and certificate leaf[subject.OU] = \"\(teamID)\""]
-        appArgs.append(appURL.path)
-        guard (try? await runToolAsync("/usr/bin/codesign", appArgs, timeout: 20)) == true else {
-            throw UpdateError.signatureVerificationFailed
-        }
-        let corePath = appURL.appendingPathComponent("Contents/MacOS/claude-shield-core").path
-        let aegisPath = appURL.appendingPathComponent("Contents/Helpers/Aegis.app").path
-        for (path, deep, id) in [(corePath, false, "com.local.claude.shield.core"), (aegisPath, true, "com.local.claude.shield.aegis")] {
+    static func verifyBundleSignature(_ appURL: URL, identity: InstalledIdentity) async throws {
+        let core = appURL.appendingPathComponent("Contents/MacOS/claude-shield-core")
+        let aegis = appURL.appendingPathComponent("Contents/Helpers/Aegis.app")
+        for (url, deep, id) in [(appURL, true, "com.local.claude.shield"),
+                                (core, false, "com.local.claude.shield.core"),
+                                (aegis, true, "com.local.claude.shield.aegis")] {
             var args = deep ? ["--verify", "--deep", "--strict"] : ["--verify", "--strict"]
-            args += ["-R", "anchor apple generic and identifier \"\(id)\" and certificate leaf[subject.OU] = \"\(teamID)\""]
-            args.append(path)
+            if let team = identity.teamID {
+                // A Developer ID installation must ALSO retain its Apple team and bundle identifiers.
+                args += ["-R", "anchor apple generic and identifier \"\(id)\" and certificate leaf[subject.OU] = \"\(team)\""]
+            }
+            args.append(url.path)
             guard (try? await runToolAsync("/usr/bin/codesign", args, timeout: 20)) == true else {
                 throw UpdateError.signatureVerificationFailed
             }
         }
+    }
+
+    struct PreparedApplication {
+        let app: URL
+        let executableDigests: [String]
+    }
+
+    static func prepareArchive(_ zip: URL, in staging: URL, info: AppUpdateInfo, identity: InstalledIdentity,
+                               onStage: @Sendable (String) -> Void) async throws -> PreparedApplication {
+        onStage("正在验证发布签名与安装包…")
+        guard info.statement.isAuthentic(info.signature),
+              AppReleaseConfig.isVersion(info.version, newerThan: AppReleaseConfig.currentVersion) else {
+            throw UpdateError.unverifiedRelease
+        }
+        let values = try zip.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
+        guard values.isRegularFile == true, values.isSymbolicLink == false, values.fileSize == info.zipSize,
+              try archiveDigest(zip) == info.statement.zipDigest else { throw UpdateError.checksumMismatch }
+
+        try Task.checkCancellation()
+        onStage("正在解压并核对应用、核心和 Aegis…")
+        let extractDir = staging.appendingPathComponent("extracted", isDirectory: true)
+        try FileManager.default.createDirectory(at: extractDir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        guard try await runToolAsync("/usr/bin/ditto", ["-x", "-k", zip.path, extractDir.path], timeout: 60),
+              try FileManager.default.contentsOfDirectory(atPath: extractDir.path) == ["Claude Shield.app"],
+              !hasEscapingSymlink(in: extractDir) else { throw UpdateError.extractFailed }
+        let app = extractDir.appendingPathComponent("Claude Shield.app")
+        guard try validateBundleContents(app, version: info.version) else { throw UpdateError.bundleIdentifierMismatch }
+
+        try Task.checkCancellation()
+        try await verifyBundleSignature(app, identity: identity)
+        let digests = try ["Contents/MacOS/ClaudeShield", "Contents/MacOS/claude-shield-core",
+                           "Contents/Helpers/Aegis.app/Contents/MacOS/Aegis"].map {
+            try archiveDigest(app.appendingPathComponent($0))
+        }
+        return PreparedApplication(app: app, executableDigests: digests)
     }
 
     static func downloadAndInstall(
@@ -542,25 +529,18 @@ enum GitHubUpdater {
         onProgress: @escaping @Sendable (Double) -> Void,
         onStage: @escaping @Sendable (String) -> Void
     ) async throws {
-        guard let zipURL = info.zipDownloadURL, let rawAssetName = info.zipAssetName else { throw UpdateError.noZipAsset }
+        let zipURL = info.zipDownloadURL
         let safeVersion = info.version
-        let assetName = (rawAssetName as NSString).lastPathComponent
+        let assetName = UpdateStatement.archiveName(info.tagName)
         guard safeVersion.range(of: #"\A[0-9]+(\.[0-9]+){1,3}\z"#, options: .regularExpression) != nil,
-              info.tagName.range(of: #"\Av[0-9]+(\.[0-9]+){1,3}\z"#, options: .regularExpression) != nil,
-              assetName == rawAssetName, !assetName.isEmpty, assetName != ".", assetName != "..",
-              assetName.rangeOfCharacter(from: CharacterSet(charactersIn: "/\\:").union(.controlCharacters)) == nil else {
-            throw UpdateError.invalidURL
-        }
-        guard let teamID = currentAppTeamID(), canReplaceCurrentApp() else { throw UpdateError.signatureVerificationFailed }
-        guard let sumURL = info.checksumURL else { throw UpdateError.missingChecksumAsset }
-        guard isTrustedGitHubURL(zipURL), isTrustedGitHubURL(sumURL) else { throw UpdateError.untrustedDownloadHost }
-
+              UpdateStatement.version(in: info.tagName) == safeVersion,
+              AppReleaseConfig.isVersion(safeVersion, newerThan: AppReleaseConfig.currentVersion),
+              zipURL.lastPathComponent == assetName,
+              zipURL.absoluteString == "https://github.com/\(AppReleaseConfig.githubRepo)/releases/download/\(info.tagName)/\(assetName)",
+              info.statement.isAuthentic(info.signature) else { throw UpdateError.unverifiedRelease }
+        guard canReplaceCurrentApp() else { throw UpdateError.readOnlyInstall }
+        guard let identity = currentIdentity() else { throw UpdateError.signatureVerificationFailed }
         guard await routeIsCurrent() else { throw UpdateError.routeChanged }
-        let manifest = try await fetchData(url: sumURL, accept: nil, route: route, limit: 65_536)
-        guard let text = String(data: manifest, encoding: .utf8),
-              let expected = expectedDigest(for: assetName, in: text) else {
-            throw UpdateError.checksumVerificationFailed
-        }
         try Task.checkCancellation()
 
         let fm = FileManager.default
@@ -591,38 +571,20 @@ enum GitHubUpdater {
         try Task.checkCancellation()
         guard await routeIsCurrent() else { throw UpdateError.routeChanged }
         try fm.moveItem(at: downloaded, to: zipPath)
-        onStage("正在校验安装包完整性…")
-        guard try archiveDigest(zipPath) == expected else { throw UpdateError.checksumMismatch }
-
-        onStage("正在解压新版本…")
-        let extractDir = stagingDir.appendingPathComponent("extracted", isDirectory: true)
-        try fm.createDirectory(at: extractDir, withIntermediateDirectories: true)
-
-        try Task.checkCancellation()
-        guard try await runToolAsync("/usr/bin/ditto", ["-x", "-k", zipPath.path, extractDir.path], timeout: 60),
-              !hasEscapingSymlink(in: extractDir) else { throw UpdateError.extractFailed }
-
-        let candidateApp = extractDir.appendingPathComponent("Claude Shield.app")
-        guard try validateBundleContents(candidateApp, version: safeVersion) else {
-            throw UpdateError.bundleIdentifierMismatch
-        }
-
-        try Task.checkCancellation()
-        try await verifyBundleSignature(candidateApp, teamID: teamID)
-        try Task.checkCancellation()
-
-        onStage("正在替换应用并重启…")
-
-        guard canReplaceCurrentApp() else { throw UpdateError.signatureVerificationFailed }
+        let prepared = try await prepareArchive(zipPath, in: stagingDir, info: info, identity: identity, onStage: onStage)
         let targetAppPath = Bundle.main.bundleURL.path
         let pid = ProcessInfo.processInfo.processIdentifier
-        let scriptURL = stagingDir.appendingPathComponent("apply-update.sh")
-        try replacementScript.write(to: scriptURL, atomically: true, encoding: .utf8)
-        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptURL.path)
-
+        guard let executable = Bundle.main.executableURL, canReplaceCurrentApp(),
+              currentIdentity() == identity else { throw UpdateError.readOnlyInstall }
+        let installedDigest = try archiveDigest(executable)
+        try Task.checkCancellation()
+        guard await routeIsCurrent() else { throw UpdateError.routeChanged }
+        onStage("正在替换应用并重启…")
+        // No on-disk script or mutable hash file. Pass verified executable hashes directly to the helper.
         let helper = Process()
         helper.executableURL = URL(fileURLWithPath: "/bin/bash")
-        helper.arguments = [scriptURL.path, String(pid), candidateApp.path, targetAppPath, stagingDir.path, teamID, safeVersion]
+        helper.arguments = ["-c", replacementScript, "shield-update", String(pid), prepared.app.path, targetAppPath,
+                            stagingDir.path, identity.teamID ?? "", safeVersion, installedDigest] + prepared.executableDigests
         helper.environment = ["PATH": "/usr/bin:/bin", "HOME": fm.homeDirectoryForCurrentUser.path]
         helper.standardOutput = FileHandle.nullDevice
         helper.standardError = FileHandle.nullDevice
@@ -662,9 +624,44 @@ enum GitHubUpdater {
       mv "$TARGET_APP" "$BACKUP_APP" || return 1
       [[ ! -e "$TARGET_APP" && ! -L "$TARGET_APP" ]] || return 1
       mv "$PREPARED/app" "$TARGET_APP" || return 1
+      verify_candidate "$TARGET_APP" || return 1
     }
     replace_direct || exit 1
     restart_application
+    """#
+
+    static let candidateChecks = #"""
+    digest_matches() {
+      [[ -f "$1" && ! -L "$1" && -x "$1" ]] || return 1
+      local actual
+      actual=$(/usr/bin/shasum -a 256 < "$1") || return 1
+      [[ "${actual%% *}" == "$2" ]]
+    }
+    verify_candidate() {
+      local app="$1" base entry identifier
+      local browser="$app/Contents/Helpers/Aegis.app"
+      [[ -d "$app" && ! -L "$app" && -d "$browser" && ! -L "$browser" ]] || return 1
+      [[ -z "$(/usr/bin/find "$app" -type l -print -quit)" ]] || return 1
+      digest_matches "$app/Contents/MacOS/ClaudeShield" "$APP_HASH" || return 1
+      digest_matches "$app/Contents/MacOS/claude-shield-core" "$CORE_HASH" || return 1
+      digest_matches "$browser/Contents/MacOS/Aegis" "$AEGIS_HASH" || return 1
+      for base in "$app" "$browser"; do
+        [[ "$(/usr/bin/plutil -extract CFBundleShortVersionString raw "$base/Contents/Info.plist")" == "$VERSION" ]] || return 1
+        [[ "$(/usr/bin/plutil -extract CFBundleVersion raw "$base/Contents/Info.plist")" == "$VERSION" ]] || return 1
+      done
+      for entry in "$app" "$browser" "$app/Contents/MacOS/claude-shield-core"; do
+        case "$entry" in
+          "$app") identifier=com.local.claude.shield ;;
+          "$browser") identifier=com.local.claude.shield.aegis ;;
+          *) identifier=com.local.claude.shield.core ;;
+        esac
+        if [[ -n "$TEAM_ID" ]]; then
+          /usr/bin/codesign --verify --deep --strict -R "anchor apple generic and identifier \"$identifier\" and certificate leaf[subject.OU] = \"$TEAM_ID\"" "$entry" >/dev/null 2>&1 || return 1
+        else
+          /usr/bin/codesign --verify --deep --strict "$entry" >/dev/null 2>&1 || return 1
+        fi
+      done
+    }
     """#
 
     static let replacementScript = #"""
@@ -678,9 +675,17 @@ enum GitHubUpdater {
     STAGING_DIR="$4"
     TEAM_ID="$5"
     VERSION="$6"
+    OLD_HASH="$7"
+    APP_HASH="$8"
+    CORE_HASH="$9"
+    AEGIS_HASH="${10}"
     BACKUP_APP="${TARGET_APP}.bak.${STAGING_DIR##*/}"
     trap 'rm -rf "$STAGING_DIR"' EXIT
-    [[ "$TEAM_ID" =~ ^[A-Z0-9]{10}$ && "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+    [[ -z "$TEAM_ID" || "$TEAM_ID" =~ ^[A-Z0-9]{10}$ ]] || exit 1
+    for digest in "$OLD_HASH" "$APP_HASH" "$CORE_HASH" "$AEGIS_HASH"; do
+      [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || exit 1
+    done
+    [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
 
     for _ in $(seq 1 150); do
       if ! kill -0 "$OLD_PID" 2>/dev/null; then break; fi
@@ -698,21 +703,8 @@ enum GitHubUpdater {
     trap 'rm -f "$LOCK/pid"; rmdir "$LOCK" || true; rm -rf "$STAGING_DIR"' EXIT
     printf '%s\n' "$$" > "$LOCK/pid"
 
-    verify_candidate() {
-      local app="$1" base
-      for base in "$app" "$app/Contents/Helpers/Aegis.app"; do
-        [[ "$(/usr/bin/plutil -extract CFBundleShortVersionString raw "$base/Contents/Info.plist")" == "$VERSION" ]] || return 1
-        [[ "$(/usr/bin/plutil -extract CFBundleVersion raw "$base/Contents/Info.plist")" == "$VERSION" ]] || return 1
-      done
-      for entry in "$app" "$app/Contents/Helpers/Aegis.app" "$app/Contents/MacOS/claude-shield-core"; do
-        case "$entry" in
-          "$app") identifier=com.local.claude.shield ;;
-          */Aegis.app) identifier=com.local.claude.shield.aegis ;;
-          *) identifier=com.local.claude.shield.core ;;
-        esac
-        /usr/bin/codesign --verify --deep --strict -R "anchor apple generic and identifier \"$identifier\" and certificate leaf[subject.OU] = \"$TEAM_ID\"" "$entry" >/dev/null 2>&1 || return 1
-      done
-    }
+    \#(candidateChecks)
+    digest_matches "$TARGET_APP/Contents/MacOS/ClaudeShield" "$OLD_HASH" || exit 1
 
     restart_application() {
       local CORE="${TARGET_APP}/Contents/MacOS/claude-shield-core"

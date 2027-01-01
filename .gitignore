@@ -42,6 +42,7 @@ mobile/ios/ClaudeShieldWidget/Info.plist
 *.p8
 *.mobileprovision
 *.keychain-db
+*.sealed
 *.log
 *.tmp
 *.bak

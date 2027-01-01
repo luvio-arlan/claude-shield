@@ -14,7 +14,8 @@ Usage: ./scripts/shield.sh <command> [args...]
   audit               Check both Cargo.lock files against RustSec (online)
   test                Run macOS quality checks and Rust tests
   build [X.Y.Z]       Run full quality gate and build release artifacts
-  release <X.Y.Z>     Sync version, update CHANGELOG, run full gate, tag & push release
+  release <X.Y.Z>     Gate, push, verify the cloud build, sign and publish
+  publish <X.Y.Z>     Resume a verified draft on the publisher Mac
   clean               Remove local target/, dist/ and tool caches (keep .claude/)
   hooks               Configure git core.hooksPath to .githooks
 EOF
@@ -24,7 +25,7 @@ cmd="${1:-help}"
 shift || true
 
 case "${cmd}" in
-  dev|lint|audit|test|build|release)
+  dev|lint|audit|test|build|release|publish)
     [[ "$(uname -s)" == Darwin ]] || { echo "Claude Shield requires macOS." >&2; exit 1; }
     ;;
 esac
@@ -51,6 +52,10 @@ case "${cmd}" in
     ;;
   release)
     exec "${SCRIPT_DIR}/release.sh" "$@"
+    ;;
+  publish)
+    [[ $# == 1 ]] || { usage >&2; exit 2; }
+    exec python3 -B "${SCRIPT_DIR}/publish_release.py" "v$1" --wait
     ;;
   clean)
     rm -rf \

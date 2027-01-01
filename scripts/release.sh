@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One-command release pipeline: verify clean tree -> sync version -> update CHANGELOG -> full gate -> tag -> push
+# Gate, tag and push, then verify and independently sign the cloud build.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -60,13 +60,20 @@ if [[ -n "$REMOTE_TAG" ]]; then
   exit 1
 fi
 
-echo "🔢 [1/5] Syncing single-source VERSION -> ${VERSION}..."
+if [[ "${DRY_RUN}" -eq 0 ]]; then
+  command -v gh >/dev/null
+  gh auth status --hostname github.com >/dev/null
+  "${SCRIPT_DIR}/update-signature.sh" check
+  python3 -B "${SCRIPT_DIR}/publish_release.py" "$TAG" --preflight
+fi
+
+echo "🔢 [1/6] Syncing single-source VERSION -> ${VERSION}..."
 python3 "${SCRIPT_DIR}/sync-version.py" "${VERSION}"
 
-echo "📝 [2/5] Updating CHANGELOG.md for ${TAG}..."
+echo "📝 [2/6] Updating CHANGELOG.md for ${TAG}..."
 python3 "${SCRIPT_DIR}/gen-changelog.py" "${VERSION}"
 
-echo "🛡️  [3/5] Running full quality gate..."
+echo "🛡️  [3/6] Running full quality gate..."
 "${SCRIPT_DIR}/check.sh"
 
 if [[ "${DRY_RUN}" -eq 1 ]]; then
@@ -75,7 +82,7 @@ if [[ "${DRY_RUN}" -eq 1 ]]; then
   exit 0
 fi
 
-echo "🏷️  [4/5] Committing (if changed) and creating annotated tag ${TAG}..."
+echo "🏷️  [4/6] Committing (if changed) and creating annotated tag ${TAG}..."
 # Do not accidentally publish unrelated files created during the gate.
 if [[ "$(git rev-parse HEAD)" != "$START_HEAD" || "$(git rev-parse --abbrev-ref HEAD)" != "$BRANCH" ]] || ! git diff --cached --quiet; then
   echo "❌ The current commit, branch or index changed during release." >&2
@@ -96,7 +103,8 @@ trap 'rm -f "${NOTES_FILE}"' EXIT
 python3 "${SCRIPT_DIR}/gen-changelog.py" "${VERSION}" --extract > "${NOTES_FILE}"
 git tag -a "${TAG}" -F "${NOTES_FILE}"
 
-echo "🚀 [5/5] Pushing ${BRANCH} and tag ${TAG} to origin..."
+echo "🚀 [5/6] Pushing ${BRANCH} and tag ${TAG} to origin..."
 git push --atomic origin "refs/heads/${BRANCH}" "refs/tags/${TAG}"
 
-echo "✅ Pushed ${TAG}. Verify publication with: gh release view ${TAG}"
+echo "🔏 [6/6] Waiting for verified cloud artifacts. To resume, run ./scripts/shield.sh publish ${VERSION}"
+exec python3 -B "${SCRIPT_DIR}/publish_release.py" "$TAG" --wait
