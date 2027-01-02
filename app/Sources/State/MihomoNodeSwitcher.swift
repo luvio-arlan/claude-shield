@@ -236,7 +236,8 @@ final class MihomoNodeSwitcher: ObservableObject {
               Date().timeIntervalSince(lastEvaluation) >= Self.evaluateEvery,
               !vm.spaceTransitionActive else { return }
         let purity = vm.purity.flatMap { vm.purityRevision == revision && $0.exit_ip == snap.expected_ip ? $0 : nil }
-        let latencyBad = snap.api_latency.grade == "C" || (snap.api_latency.warm_rtt_ms ?? 0) >= 1000
+        let latency = vm.hasCurrentRoute ? snap.currentAPILatency : nil
+        let latencyBad = latency?.grade == "C" || (latency?.warm_rtt_ms ?? 0) >= 1000
         let purityBad = purity?.combined_fraud_score != nil && (purity?.purity_score ?? 100) < 75
         let exitBad = !(snap.proxy.reachable && snap.claude_edge.reachable)
         let isDegraded = latencyBad || purityBad || exitBad
@@ -269,8 +270,8 @@ final class MihomoNodeSwitcher: ObservableObject {
                 "signals": [
                     "purity_score": purity?.purity_score as Any,
                     "purity_complete": purity?.combined_fraud_score != nil,
-                    "latency_grade": snap.api_latency.grade as Any,
-                    "warm_rtt_ms": snap.api_latency.warm_rtt_ms as Any,
+                    "latency_grade": latency?.grade as Any,
+                    "warm_rtt_ms": latency?.warm_rtt_ms as Any,
                     // "Node broken" = the proxy can't reach Claude at all. An exit-IP mismatch (e.g. right
                     // after an identity switch, before the user selects the node) is drift — the gate
                     // already handles it, and switching nodes would not fix it.

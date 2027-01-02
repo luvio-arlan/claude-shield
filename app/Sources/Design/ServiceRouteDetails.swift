@@ -19,7 +19,7 @@ struct ServiceRouteDetails: View {
                 }
                 if !compact || snapshot.system_canary == nil {
                     route("Claude API", icon: "terminal", probe: snapshot.api_edge,
-                          latency: snapshot.api_latency.isStale ? nil : snapshot.api_latency.warm_rtt_ms)
+                          latency: snapshot.currentAPILatency?.warm_rtt_ms)
                 }
             }
             .padding(5)

@@ -30,7 +30,7 @@ struct StatusBarContextMenuView: View {
     }
 
     private var bestLatencyMs: Int? {
-        vm.showsSafe ? vm.snapshot.api_latency.warm_rtt_ms : nil
+        vm.showsSafe ? vm.snapshot.currentAPILatency?.warm_rtt_ms : nil
     }
 
     private var activeSpace: IdentityProfileModel? {

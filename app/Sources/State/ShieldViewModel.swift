@@ -230,7 +230,7 @@ final class ShieldViewModel: ObservableObject {
         if visible {
             flushHiddenGateStatus()
             let needsLive = lastRefreshAt.map { Date().timeIntervalSince($0) >= 2.2 } ?? true
-            if !loadingInitialState && !isProbeInFlight && (needsLive || snapshot.api_latency.warm_rtt_ms == nil) {
+            if !loadingInitialState && !isProbeInFlight && (needsLive || snapshot.currentAPILatency == nil) {
                 refresh(force: true, mode: .light, userInitiated: false)
             }
             refreshProtectionStatus()
@@ -245,7 +245,7 @@ final class ShieldViewModel: ObservableObject {
         if visible {
             flushHiddenGateStatus()
             let needsLive = lastRefreshAt.map { Date().timeIntervalSince($0) >= 2.2 } ?? true
-            if !loadingInitialState && !isProbeInFlight && (needsLive || snapshot.api_latency.warm_rtt_ms == nil) {
+            if !loadingInitialState && !isProbeInFlight && (needsLive || snapshot.currentAPILatency == nil) {
                 refresh(force: true, mode: .light, userInitiated: false)
             }
             if checkProtection { runAutopilot() }
@@ -595,7 +595,7 @@ final class ShieldViewModel: ObservableObject {
         latencyExpiry?.cancel()
         let verified = result?.isSafe == true && result?.hasSplitRoute == false
         let retry = menuLatency.record(route: verified ? latencyRoute : nil,
-                                       ms: result?.api_latency.warm_rtt_ms,
+                                       ms: result?.currentAPILatency?.warm_rtt_ms,
                                        age: result?.api_latency.sample_age_secs, skipped: skipped)
         if menuLatency.missing, let deadline = menuLatency.deadline, deadline > .now {
             latencyExpiry = Task { [weak self] in

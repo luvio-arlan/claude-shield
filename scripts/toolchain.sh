@@ -88,6 +88,16 @@ shield_gate_tests() (
     "${TOOLCHAIN_ROOT}/app/Tests/SetupFormTests.swift" \
     "${TOOLCHAIN_ROOT}/app/Tests/GateUpdateTests.swift" -o "${tmp_gate}/gate-tests"
   "${tmp_gate}/gate-tests"
+  swiftc -target "${TOOLCHAIN_ARCH}-apple-macos${SHIELD_MIN_MACOS}" \
+    "${TOOLCHAIN_ROOT}/app/Sources/State/AegisIdentityModel.swift" \
+    "${TOOLCHAIN_ROOT}/app/Sources/State/Models.swift" \
+    "${TOOLCHAIN_ROOT}/app/Sources/State/GateUpdates.swift" \
+    "${TOOLCHAIN_ROOT}/app/Sources/Gallery/GuardianRankCatalog.swift" \
+    "${TOOLCHAIN_ROOT}/app/Sources/Gallery/ShieldEventsStore.swift" \
+    "${TOOLCHAIN_ROOT}/app/Sources/Gallery/ShieldEventsAnalytics.swift" \
+    "${TOOLCHAIN_ROOT}/app/Sources/Gallery/ShieldEventsDeepAnalytics.swift" \
+    "${TOOLCHAIN_ROOT}/app/Tests/EventsTests.swift" -o "${tmp_gate}/events-tests"
+  "${tmp_gate}/events-tests"
   compile_updater_test UpdaterTests "${tmp_gate}/updater-tests"
   "${tmp_gate}/updater-tests"
   compile_update_signer "${tmp_gate}/update-signer"

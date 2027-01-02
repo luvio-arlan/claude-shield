@@ -464,14 +464,7 @@ struct GuardianDeepAnalytics: Equatable {
     private static func buildCauseSlices(events: [ShieldEventModel]) -> [GuardianCauseSlice] {
         var counts: [String: UInt64] = [:]
         for ev in events where ev.kind == "gate_trip" && !ev.isSleepRelated {
-            let key: String
-            switch ev.detail {
-            case "drift", "offline", "route_changed", "upstream_wave_drop", "backend_restart", "direct_mode", "utun_changed":
-                key = ev.detail
-            default:
-                key = "unknown_exit"
-            }
-            counts[key, default: 0] += ev.count
+            counts[ev.tripCause, default: 0] += ev.count
         }
         let total = counts.values.reduce(0, +)
         guard total > 0 else { return [] }

@@ -221,8 +221,8 @@ struct ShieldPopoverView: View {
                                 .font(ShieldType.monoCaption)
                                 .foregroundColor(inkPrimary)
                                 .layoutPriority(1)
-                            if vm.showsSafe, let apiMs = vm.snapshot.api_latency.warm_rtt_ms {
-                                let jitter = vm.snapshot.api_latency.jitter_ms
+                            if vm.showsSafe, let latency = vm.snapshot.currentAPILatency, let apiMs = latency.warm_rtt_ms {
+                                let jitter = latency.jitter_ms
                                 let jitterText = jitter.map { " ±\($0)" } ?? ""
                                 Text(verbatim: "· API \(apiMs)ms\(jitterText)")
                                     .font(ShieldType.captionSemibold)

@@ -318,6 +318,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let validIP: String? = (!snap.expected_ip.isEmpty && snap.expected_ip != "检测中..." && snap.expected_ip != "未配置")
             ? snap.expected_ip : nil
         let region: String? = snap.region_full.isEmpty ? nil : snap.region_full
+        let latency = snap.currentAPILatency
 
         func hoverModel(
             tone: ShieldTone,
@@ -336,9 +337,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 regionFull: region,
                 spaceName: activeSpace?.name,
                 spaceColor: activeSpace?.color,
-                apiWarmMs: isSafe ? snap.api_latency.warm_rtt_ms : nil,
-                apiP95Ms: isSafe ? snap.api_latency.p95_rtt_ms : nil,
-                apiJitterMs: isSafe ? snap.api_latency.jitter_ms : nil,
+                apiWarmMs: isSafe ? latency?.warm_rtt_ms : nil,
+                apiP95Ms: isSafe ? latency?.p95_rtt_ms : nil,
+                apiJitterMs: isSafe ? latency?.jitter_ms : nil,
                 purityScore: isSafe ? viewModel.freshPurity?.purity_score : nil,
                 purityGrade: isSafe ? viewModel.freshPurity?.grade : nil,
                 statusDetail: detail,
@@ -450,15 +451,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if viewModel.showsSafe {
             // Only use calibrated API RTT. Never substitute Cloudflare edge `proxy.latency_ms`, which
             // is structurally ~90–100ms lower and caused a jarring 200ms → 330ms jump on click.
-            let bestMs = snap.api_latency.warm_rtt_ms ?? viewModel.retainedMenuLatency
+            let bestMs = latency?.warm_rtt_ms ?? viewModel.retainedMenuLatency
             let msText = bestMs.map { " \($0)ms" } ?? ""
             let freshP = viewModel.freshPurity
             let gradeText = freshP.map { " · \($0.grade)" } ?? ""
             let baseKey = "\(snap.region_short)\(gradeText)"
             var tipParts = ["Claude Shield · 守护正常", "出口 \(snap.expected_ip)（\(snap.region_full)）"]
-            if let api = snap.api_latency.warm_rtt_ms {
-                let p95 = snap.api_latency.p95_rtt_ms.map { " · 偏慢时 \($0)ms" } ?? ""
-                let jit = snap.api_latency.jitter_ms.map { " · 抖动 ±\($0)ms" } ?? ""
+            if let latency, let api = latency.warm_rtt_ms {
+                let p95 = latency.p95_rtt_ms.map { " · 偏慢时 \($0)ms" } ?? ""
+                let jit = latency.jitter_ms.map { " · 抖动 ±\($0)ms" } ?? ""
                 tipParts.append("Claude API 延迟 \(api)ms\(p95)\(jit)")
             }
             if let p = freshP {

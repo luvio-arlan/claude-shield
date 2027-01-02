@@ -49,6 +49,7 @@ final class ShieldEventsStore: ObservableObject {
 
     func refreshSummary(checkDigest: Bool = false) {
         let shouldRebuildBoard = hasLoaded || !events.isEmpty
+        let currentSummary = summary
         let currentEvents = events
         let currentDetails = patrolDetails
         let currentHistory = patrolHistory
@@ -56,7 +57,7 @@ final class ShieldEventsStore: ObservableObject {
         Task.detached(priority: .utility) {
             let s = CoreWorkerClient.shared.fetchWeeklyEventSummary()
             let now = Date()
-            let rebuilt: GuardianBoardSnapshot? = shouldRebuildBoard ? s.map {
+            let rebuilt: GuardianBoardSnapshot? = shouldRebuildBoard && s != currentSummary ? s.map {
                 GuardianBoardSnapshot.build(events: PatrolDigest.normalize(currentEvents, details: currentDetails), summary: $0, patrolHistory: currentHistory, now: now)
             } : nil
             await MainActor.run {

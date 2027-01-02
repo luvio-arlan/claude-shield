@@ -41,13 +41,19 @@ enum DiagnosticsSummary {
         lines.append("")
         lines.append("## 线路核验")
         if input.hasCurrentRoute {
-            lines.append("代理通道：\(channelText(snap.proxyOK, reachable: snap.proxy.reachable))")
-            lines.append("系统通道：\(channelText(snap.routeStatus(snap.tun).verified, reachable: snap.tun.reachable))")
-            lines.append("Claude 网页：\(channelText(snap.routeStatus(snap.claude_edge).verified, reachable: snap.claude_edge.reachable))")
-            lines.append("Claude API：\(snap.apiOK ? "已核验" : (snap.api_edge == nil ? "未核验" : "与绑定不符或待核验"))")
+            // Only use fixed verdict labels. The UI's location label can contain server data.
+            func channelText(_ probe: ChannelProbeModel?) -> String {
+                guard let probe else { return "未核验" }
+                guard probe.reachable else { return "不可达" }
+                return snap.routeStatus(probe).label ?? "已核验"
+            }
+            lines.append("\(snap.proxy_port == 0 ? "VPN" : "代理")通道：\(channelText(snap.proxy))")
+            lines.append("系统通道：\(channelText(snap.tun))")
+            lines.append("Claude 网页：\(channelText(snap.claude_edge))")
+            lines.append("Claude API：\(channelText(snap.api_edge))")
             lines.append("出口地区：\(snap.regionBanned ? "受限" : (snap.exitRegionKnown ? "支持" : "待核验"))")
-            lines.append("分流状态：\(snap.hasSplitRoute ? "存在通用出口分流" : "无")")
-            lines.append("API 延迟：\(snap.api_latency.warm_rtt_ms.map { "\($0) ms" } ?? dataUnavailable)")
+            lines.append("分流状态：\(snap.hasSplitRoute ? "各通道出口不同" : "未发现差异")")
+            lines.append("API 延迟：\(snap.currentAPILatency?.warm_rtt_ms.map { "\($0) ms" } ?? dataUnavailable)")
         } else {
             lines.append("当前线路待核验，已省略历史测量")
         }
@@ -76,7 +82,9 @@ enum DiagnosticsSummary {
         if gate.isOpen { return "已放行" }
         if gate.mode == "paused" { return "已暂停" }
         switch gate.reason {
-        case "api_drift", "ip_drift", "drift": return "已拦截（出口不符）"
+        case "api_drift": return "已拦截（API 出口不符）"
+        case "api_unverified": return "已拦截（API 待核验）"
+        case "ip_drift", "drift": return "已拦截（出口不符）"
         case "route_changed", "network_changed", "utun_changed": return "已拦截（线路变更）"
         case "exit_verifying", "boot_unverified": return "已拦截（等待核验）"
         default: return "已拦截"
@@ -86,10 +94,5 @@ enum DiagnosticsSummary {
     static func pfStateText(_ pf: PfGuardStatusModel) -> String {
         if pf.isVerified { return "已验证（\(pf.active_rules_count) 条规则）" }
         return pf.hasAnySystemArtifact ? "待重新激活" : "未开启"
-    }
-
-    private static func channelText(_ verified: Bool, reachable: Bool) -> String {
-        if verified { return "已核验" }
-        return reachable ? "待核验" : "不可达"
     }
 }

@@ -192,6 +192,12 @@ extension TelemetrySnapshot {
     var tunOK: Bool { bound && tun.reachable && tun.ip == expected_ip }
     var edgeOK: Bool { bound && claude_edge.reachable && claude_edge.ip == expected_ip }
     var apiOK: Bool { bound && api_edge?.verified(for: expected_ip) == true }
+    /// A labelled history chart may keep older samples. Live indicators and
+    /// routing decisions need a recent measurement on a verified API route.
+    var currentAPILatency: ApiLatencyModel? {
+        guard !api_latency.isStale, let ms = api_latency.warm_rtt_ms, ms > 0, apiOK else { return nil }
+        return api_latency
+    }
     var exitRegionKnown: Bool { [claude_edge, tun].allSatisfy { $0.regionCode != nil } }
     var bannedRegionCode: String? {
         [claude_edge, tun, api_edge].compactMap { $0 }.filter(\.reachable)

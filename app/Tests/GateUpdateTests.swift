@@ -240,6 +240,22 @@ import Darwin
         precondition(apiBanned.regionBanned && !apiBanned.isSafe)
         let safe = try route(["api_edge": bound, "proxy_canary": bound])
         precondition(safe.isSafe && !safe.hasSplitRoute && safe.apiOK)
+        func diagnostics(_ snapshot: TelemetrySnapshot) -> String {
+            DiagnosticsSummary.render(.init(appVersion: "13.0.0", coreVersion: nil, osVersion: "macOS",
+                snapshot: snapshot, hasCurrentRoute: true, gate: nil, pf: nil, purity: nil, checklist: []))
+        }
+        let measuredAPI = try route(["api_edge": bound, "api_latency": ["warm_rtt_ms": 123, "sample_age_secs": 89]])
+        let oldAPI = try route(["api_edge": bound, "api_latency": ["warm_rtt_ms": 123, "sample_age_secs": 90]])
+        precondition(diagnostics(measuredAPI).contains("API 延迟：123 ms"))
+        precondition(diagnostics(oldAPI).contains("API 延迟：—"))
+        let privateProbe = try route(["api_edge": ["ip": "198.51.100.2", "reachable": true, "loc": "US",
+                                                   "colo": "secret.example"], "api_latency": ["warm_rtt_ms": 123]])
+        let mismatch = diagnostics(privateProbe)
+        precondition(mismatch.contains("Claude API：与绑定不符") && !mismatch.contains("或待核验"))
+        precondition(!mismatch.contains("secret.example") && !mismatch.contains("198.51.100.2") && !mismatch.contains("123 ms"))
+        precondition(diagnostics(unknownAPI).contains("Claude API：不可达"))
+        precondition(diagnostics(legacy).contains("Claude API：未核验"))
+        precondition(diagnostics(apiBanned).contains("Claude API：地区受限"))
         let rawSplit = try route(["api_edge": bound, "system_canary": otherExit])
         let proxySplit = try route(["api_edge": bound, "proxy_canary": otherExit])
         for split in [rawSplit, proxySplit] {
