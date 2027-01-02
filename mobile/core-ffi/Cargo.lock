@@ -79,7 +79,7 @@ dependencies = [
 
 [[package]]
 name = "claude-shield-core"
-version = "13.2.2"
+version = "13.2.3"
 dependencies = [
  "jiff",
  "libc",
@@ -93,7 +93,7 @@ dependencies = [
 
 [[package]]
 name = "claude-shield-mobile-ffi"
-version = "13.2.2"
+version = "13.2.3"
 dependencies = [
  "claude-shield-core",
  "jni",
