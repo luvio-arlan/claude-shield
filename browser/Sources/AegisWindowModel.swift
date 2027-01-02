@@ -101,10 +101,6 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
     let dropdownState = AegisDropdownState()
     let findState = AegisFindState()
 
-    var addressText: String {
-        get { addressState.text }
-        set { if addressState.text != newValue { addressState.text = newValue } }
-    }
     var findVisible: Bool {
         get { findState.visible }
         set { if findState.visible != newValue { findState.visible = newValue } }

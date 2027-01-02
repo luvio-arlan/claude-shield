@@ -60,8 +60,9 @@ struct PurifyClarityGauge: View {
     }
 }
 
-struct PurifyCategoryGrid: View {
-    let categories: [PurifyCategoryModel]
+struct PurifyScanDetails: View {
+    let scan: PurifyScanReportModel
+    @ObservedObject var purify: SpacePurifyState
     let palette: ShieldPalette
 
     private let columns = [
@@ -71,9 +72,19 @@ struct PurifyCategoryGrid: View {
 
     var body: some View {
         LazyVGrid(columns: columns, spacing: 12) {
-            ForEach(categories) { cat in
+            ForEach(scan.categories) { cat in
                 PurifyCategoryTile(category: cat, palette: palette)
             }
+        }
+        PurifyPreserveOptionsBar(
+            preservableAssets: scan.preservable_assets,
+            bookmarkCount: scan.aegis_bookmark_count,
+            preserveCLIAssets: $purify.preserveCLIAssets,
+            preserveAegisBookmarks: $purify.preserveAegisBookmarks,
+            palette: palette
+        )
+        if !scan.env_warnings.isEmpty {
+            PurifyEnvWarningsCard(warnings: scan.env_warnings, palette: palette)
         }
     }
 }
@@ -141,7 +152,7 @@ private struct PurifyCategoryTile: View {
     }
 }
 
-struct PurifyPreserveOptionsBar: View {
+private struct PurifyPreserveOptionsBar: View {
     let preservableAssets: [String]
     let bookmarkCount: UInt32
     @Binding var preserveCLIAssets: Bool

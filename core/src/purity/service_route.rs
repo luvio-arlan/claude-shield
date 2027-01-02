@@ -49,11 +49,8 @@ pub(crate) async fn read_service_trace(client: &reqwest::Client, url: &str) -> C
         return ChannelProbe::unreachable();
     };
     let Some(t) = trace_for_url(&body, url) else { return ChannelProbe::unreachable() };
-    ChannelProbe {
-        ip: t.ip, loc: t.loc, colo: t.colo, tls: t.tls, http: t.http, warp: t.warp,
-        // Never mix a cold handshake into a calibrated RTT series.
-        latency_ms: None, reachable: true,
-    }
+    // Never mix a cold handshake into a calibrated RTT series.
+    ChannelProbe::from_trace(t, None)
 }
 
 /// A neutral proxy sample exposes rule-based routing. It cannot substitute for

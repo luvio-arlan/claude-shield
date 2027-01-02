@@ -144,7 +144,6 @@ pub fn run_uninstall(cfg: &ShieldConfig, remove_app: bool) -> UninstallReport {
     let vault_dir = home.join(".local/apps");
     let vault_app = vault_dir.join("Claude.app");
     let apps_dst = PathBuf::from("/Applications/Claude.app");
-    let lsreg = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
 
     if is_real_home(cfg) {
         if vault_dir.exists() {
@@ -163,28 +162,14 @@ pub fn run_uninstall(cfg: &ShieldConfig, remove_app: bool) -> UninstallReport {
                     .unwrap_or(false);
                 if moved {
                     let _ = Command::new("/usr/bin/chflags").arg("nohidden").arg(&apps_dst).status();
-                    if Path::new(lsreg).exists() {
-                        let _ = Command::new(lsreg)
-                            .arg("-f")
-                            .arg(&apps_dst)
-                            .stdout(Stdio::null())
-                            .stderr(Stdio::null())
-                            .status();
-                    }
+                    crate::platform::lsregister("-f", &apps_dst);
                     restored.push("已将原版 Claude.app 完整还原至 /Applications 并恢复启动台/Spotlight 图标".to_string());
                 } else {
                     warnings.push("未能将 ~/.local/apps/Claude.app 移回 /Applications（请检查目录权限）".to_string());
                 }
             } else {
                 let _ = fs::remove_dir_all(&vault_app);
-                if Path::new(lsreg).exists() {
-                    let _ = Command::new(lsreg)
-                        .arg("-f")
-                        .arg(&apps_dst)
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .status();
-                }
+                crate::platform::lsregister("-f", &apps_dst);
                 restored.push("原版 Claude.app 已位于 /Applications，已清理隔离仓并刷新系统图标索引".to_string());
             }
         }

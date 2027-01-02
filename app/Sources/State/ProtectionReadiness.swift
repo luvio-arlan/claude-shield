@@ -249,11 +249,4 @@ enum ProtectionReadiness {
         }
         return "还有 \(actionable.count) 项可以补强，建议优先处理「\(first.title)」"
     }
-
-    /// A timezone mismatch is advisory: the exit is verified, but the clock can still disagree.
-    static func timezoneHint(snapshot: TelemetrySnapshot, purity: PurityReport?) -> (message: String, tz: String)? {
-        guard let purity, purity.exit_ip == snapshot.expected_ip,
-              let voted = purity.ip_timezone, !voted.isEmpty, !purity.timezone_aligned else { return nil }
-        return ("出口未变，但多源核验时区为 \(voted)（当前配置 \(purity.target_timezone)）", voted)
-    }
 }

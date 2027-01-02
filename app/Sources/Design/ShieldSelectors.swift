@@ -508,7 +508,7 @@ private struct ShieldProxyNodeRow: View {
                 Spacer(minLength: 6)
 
                 if let ms = meta?.lastDelayMs, ms > 0, !isDisabled {
-                    let lc = ShieldMetricsStyle.latencyColor(ms, safe: palette.safeGreen, warn: palette.warnAmber, danger: palette.dangerRed)
+                    let lc = palette.latencyColor(ms)
                     Text("\(ms)ms")
                         .font(.system(size: 11, weight: .semibold, design: .monospaced))
                         .foregroundColor(lc)

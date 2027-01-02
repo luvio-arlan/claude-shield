@@ -413,7 +413,7 @@ struct AegisProtectionCard: View {
             ? palette.safeGreen
             : ((guardian.phase == .verifying || guardian.phase == .preparing || { if case .reconnecting = guardian.phase { return true }; return false }()) ? palette.titaniumAccent : (guardian.isCriticalBlock ? palette.dangerRed : palette.warnAmber))
         let profName = guardian.identity?.profile_name ?? s.primaryIdentityFallback
-        let city = (guardian.identity?.timezone.split(separator: "/").last.map { $0.replacingOccurrences(of: "_", with: " ") }) ?? "—"
+        let city = guardian.identity.flatMap { TimeZone.cityLabel(for: $0.timezone) } ?? "—"
         let exitIP = guardian.exit?.proxy_ip ?? guardian.runtime?.expected_ip ?? "—"
         let exitTag = [guardian.exit?.claude_loc, guardian.exit?.claude_colo]
             .compactMap { $0 }

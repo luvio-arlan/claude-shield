@@ -199,25 +199,14 @@ pub fn hide_original_claude_app(cfg: &ShieldConfig) -> Vec<String> {
         let _ = Command::new("/usr/bin/chflags").arg("hidden").arg(&vault_app).status();
     }
 
-    let lsreg = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
-    if (was_exposed || app_needs_hide) && Path::new(lsreg).exists() {
+    if (was_exposed || app_needs_hide) && Path::new(crate::platform::LSREGISTER).exists() {
         for candidate in ready_apps.iter().map(|p| p.as_path()).chain(std::iter::once(Path::new("/Applications/Claude.app"))) {
             if was_exposed || candidate.exists() {
-                let _ = Command::new(lsreg)
-                    .arg("-u")
-                    .arg(candidate)
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status();
+                crate::platform::lsregister("-u", candidate);
             }
         }
         if vault_app.exists() {
-            let _ = Command::new(lsreg)
-                .arg("-u")
-                .arg(&vault_app)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+            crate::platform::lsregister("-u", &vault_app);
         }
         if was_exposed {
             actions.push("已从 LaunchServices / Spotlight 注销原版 Claude.app 索引".to_string());

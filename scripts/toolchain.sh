@@ -18,8 +18,8 @@ SHIELD_MIN_MACOS="13.0"
 AEGIS_MIN_MACOS="14.0"
 SHIELD_FRAMEWORKS=(-framework Cocoa -framework SwiftUI -framework Network -framework QuartzCore -framework Security -framework SystemConfiguration -framework IOKit -framework UserNotifications)
 AEGIS_FRAMEWORKS=(-framework Cocoa -framework SwiftUI -framework WebKit -framework Network)
-# SwiftUI-only files compiled verbatim into BOTH apps.
-AEGIS_SHARED_SOURCES=("app/Sources/State/AppVersion.swift" "app/Sources/Design/ShieldPalette.swift" "app/Sources/Design/ShieldPrimitives.swift" "app/Sources/Design/ShieldButtons.swift" "app/Sources/Design/AegisEmblem.swift")
+# Sources compiled verbatim into both apps.
+AEGIS_SHARED_SOURCES=("app/Sources/State/AppVersion.swift" "app/Sources/State/AegisIdentityModel.swift" "app/Sources/Design/ShieldPalette.swift" "app/Sources/Design/ShieldPrimitives.swift" "app/Sources/Design/ShieldButtons.swift" "app/Sources/Design/AegisEmblem.swift")
 AEGIS_BUNDLE_ID="com.local.claude.shield.aegis"
 
 # Remap at compile time, before static linking, digest stamping or signing.
@@ -59,6 +59,7 @@ compile_update_signer() {
 
 compile_updater_test() {
   swiftc -target "${TOOLCHAIN_ARCH}-apple-macos${SHIELD_MIN_MACOS}" \
+    "${TOOLCHAIN_ROOT}/app/Sources/State/AegisIdentityModel.swift" \
     "${TOOLCHAIN_ROOT}/app/Sources/State/Models.swift" \
     "${TOOLCHAIN_ROOT}/app/Sources/State/GateUpdates.swift" \
     "${TOOLCHAIN_ROOT}/app/Sources/State/AppVersion.swift" \
@@ -75,6 +76,7 @@ shield_gate_tests() (
   tmp_gate="$(mktemp -d)"
   trap 'rm -rf "${tmp_gate}"' EXIT
   swiftc -target "${TOOLCHAIN_ARCH}-apple-macos${SHIELD_MIN_MACOS}" \
+    "${TOOLCHAIN_ROOT}/app/Sources/State/AegisIdentityModel.swift" \
     "${TOOLCHAIN_ROOT}/app/Sources/State/Models.swift" \
     "${TOOLCHAIN_ROOT}/app/Sources/State/GateUpdates.swift" \
     "${TOOLCHAIN_ROOT}/app/Sources/State/CityScene.swift" \

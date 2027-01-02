@@ -46,13 +46,7 @@ struct ShieldLatencyAreaCard: View {
 
     private var headlineColor: Color {
         guard let warm = metrics.warm_rtt_ms else { return palette.subtleLabelColor }
-        return ShieldMetricsStyle.apiLatencyColor(
-            warm,
-            jitter: metrics.jitter_ms,
-            safe: palette.safeGreen,
-            warn: palette.warnAmber,
-            danger: palette.dangerRed
-        )
+        return palette.apiLatencyColor(warm, jitter: metrics.jitter_ms)
     }
 
     private var staleLabel: String? {
@@ -127,7 +121,7 @@ struct ShieldLatencyAreaCard: View {
                         title: "偏慢时（95%）",
                         value: metrics.p95_rtt_ms.map { "\($0) ms" } ?? "—",
                         tint: metrics.p95_rtt_ms.map {
-                            ShieldMetricsStyle.latencyColor($0, safe: palette.safeGreen, warn: palette.warnAmber, danger: palette.dangerRed)
+                            palette.latencyColor($0)
                         } ?? palette.subtleLabelColor
                     )
                     footerCell(

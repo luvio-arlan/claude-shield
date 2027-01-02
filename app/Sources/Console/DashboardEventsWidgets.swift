@@ -217,7 +217,7 @@ struct GuardianRecoveryPurityCard: View {
                     HStack(spacing: 4) {
                         Text("\(pt.score) 分")
                             .font(.system(size: 12.5, weight: .bold, design: .monospaced))
-                            .foregroundColor(scoreColor(pt.score))
+                            .foregroundColor(palette.purityColor(pt.score))
                         Text("\(pt.grade) 级 · \(pt.label)")
                             .font(ShieldType.caption2Medium)
                             .foregroundColor(palette.subtleLabelColor)
@@ -236,7 +236,7 @@ struct GuardianRecoveryPurityCard: View {
                     if let only = latest {
                         Text("\(only.score) 分（\(only.grade) 级）")
                             .font(.system(size: 20, weight: .bold, design: .rounded))
-                            .foregroundColor(scoreColor(only.score))
+                            .foregroundColor(palette.purityColor(only.score))
                             .monospacedDigit()
                         Text("已记录 1 次有效巡检（\(only.label)），累积 2 次后自动绘制纯净度走势曲线。")
                             .font(ShieldType.captionRegular)
@@ -305,7 +305,7 @@ struct GuardianRecoveryPurityCard: View {
                         area.addLine(to: CGPoint(x: first.x, y: topPad + plotH))
                         area.closeSubpath()
                     }
-                    let lineColor = scoreColor(purityTrend.last?.score ?? 90)
+                    let lineColor = palette.purityColor(purityTrend.last?.score ?? 90)
                     ctx.fill(
                         area,
                         with: .linearGradient(
@@ -320,7 +320,7 @@ struct GuardianRecoveryPurityCard: View {
                         let isHov = hoverPurityIdx.value == idx
                         let isLast = idx == coords.count - 1
                         if isHov || isLast {
-                            let c = scoreColor(purityTrend[idx].score)
+                            let c = palette.purityColor(purityTrend[idx].score)
                             ctx.fill(Path(ellipseIn: CGRect(x: pt.x - 4.5, y: pt.y - 4.5, width: 9, height: 9)), with: .color(c.opacity(0.24)))
                             ctx.fill(Path(ellipseIn: CGRect(x: pt.x - 2.8, y: pt.y - 2.8, width: 5.6, height: 5.6)), with: .color(c))
                         }
@@ -455,10 +455,6 @@ struct GuardianRecoveryPurityCard: View {
                 chipContent
             }
         }
-    }
-
-    private func scoreColor(_ score: Int) -> Color {
-        ShieldMetricsStyle.purityColor(score, safe: palette.safeGreen, warn: palette.warnAmber, danger: palette.dangerRed)
     }
 }
 

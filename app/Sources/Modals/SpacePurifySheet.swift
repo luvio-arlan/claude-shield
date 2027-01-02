@@ -201,19 +201,7 @@ struct SpacePurifySheet: View {
             .background(RoundedRectangle(cornerRadius: ShieldRadius.subcard, style: .continuous).fill(palette.recessedTray))
             .overlay(RoundedRectangle(cornerRadius: ShieldRadius.subcard, style: .continuous).strokeBorder(palette.cardBorder, lineWidth: 0.8))
 
-            PurifyCategoryGrid(categories: scan.categories, palette: palette)
-
-            PurifyPreserveOptionsBar(
-                preservableAssets: scan.preservable_assets,
-                bookmarkCount: scan.aegis_bookmark_count,
-                preserveCLIAssets: $purify.preserveCLIAssets,
-                preserveAegisBookmarks: $purify.preserveAegisBookmarks,
-                palette: palette
-            )
-
-            if !scan.env_warnings.isEmpty {
-                PurifyEnvWarningsCard(warnings: scan.env_warnings, palette: palette)
-            }
+            PurifyScanDetails(scan: scan, purify: purify, palette: palette)
 
             if !profile.is_primary {
                 ShieldStatusLine(

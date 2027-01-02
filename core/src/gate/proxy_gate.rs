@@ -42,6 +42,14 @@ const HTTP_HEAD_DEADLINE: Duration = Duration::from_secs(10);
 const IPC_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 const ERROR_REPLY_TIMEOUT: Duration = Duration::from_secs(2);
 
+const UPSTREAM_UNREACHABLE: &[u8] = b"HTTP/1.1 502 Bad Gateway\r\nX-Claude-Shield: upstream-unreachable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+
+async fn write_http_unavailable(client: &mut TcpStream, reason: &str) {
+    let why = sanitize_header_value(reason);
+    let resp = format!("HTTP/1.1 503 Service Unavailable\r\nX-Claude-Shield: {why}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+    write_error_reply(client, resp.as_bytes()).await;
+}
+
 async fn write_error_reply(client: &mut TcpStream, bytes: &[u8]) {
     let _ = tokio::time::timeout(ERROR_REPLY_TIMEOUT, client.write_all(bytes)).await;
 }
@@ -434,7 +442,8 @@ async fn handle_http_proxy(mut client: TcpStream, rt: Arc<GateRuntime>, first_by
     let head_str = String::from_utf8_lossy(&head[..header_end]);
 
     let (host, port) = extract_http_target_host_port(&method, &target, &head_str);
-    let protocol: &'static str = if method.eq_ignore_ascii_case("CONNECT") { "CONNECT" } else { "HTTP" };
+    let is_connect = method.eq_ignore_ascii_case("CONNECT");
+    let protocol = if is_connect { "CONNECT" } else { "HTTP" };
 
     let (mode, mut upstream_port, telemetry_block) = rt.fast_control();
     if !is_valid_proxy_host(&host) || is_forbidden_local_target(&host, port, rt.gate_port, upstream_port) {
@@ -448,9 +457,7 @@ async fn handle_http_proxy(mut client: TcpStream, rt: Arc<GateRuntime>, first_by
         rt.record_audit(&host, port, protocol, mode.as_str());
         let why_raw = rt.current_reason();
         crate::gate_supervisor::record_leak_blocked_for_peer(&rt, &host, port, protocol, client.peer_addr().ok(), why_raw.clone()).await;
-        let why = sanitize_header_value(&why_raw.unwrap_or_else(|| mode.as_str().to_string()));
-        let resp = format!("HTTP/1.1 503 Service Unavailable\r\nX-Claude-Shield: {}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", why);
-        write_error_reply(&mut client, resp.as_bytes()).await;
+        write_http_unavailable(&mut client, why_raw.as_deref().unwrap_or(mode.as_str())).await;
         return;
     }
 
@@ -461,144 +468,71 @@ async fn handle_http_proxy(mut client: TcpStream, rt: Arc<GateRuntime>, first_by
         return;
     }
 
-    if method.eq_ignore_ascii_case("CONNECT") {
-        let claude = is_claude_service_host(&host);
-        if claude {
-            if !crate::gate_sentinel::fence_claude_pre_connect(&rt, upstream_port).await {
-                rt.inc_fail_closed();
-                let cur_mode = rt.fast_control().0;
-                rt.record_audit(&host, port, "CONNECT", cur_mode.as_str());
-                let why_raw = rt.current_reason();
-                crate::gate_supervisor::record_leak_blocked_for_peer(&rt, &host, port, "CONNECT", client.peer_addr().ok(), why_raw.clone()).await;
-                if why_raw.as_deref() == Some("backend_restart") {
-                    return write_error_reply(&mut client, b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await;
-                }
-                let why = sanitize_header_value(&why_raw.unwrap_or_else(|| cur_mode.as_str().to_string()));
-                let resp = format!("HTTP/1.1 503 Service Unavailable\r\nX-Claude-Shield: {}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", why);
-                write_error_reply(&mut client, resp.as_bytes()).await;
-                return;
-            }
-            let (post_mode, post_up, _) = rt.fast_control();
-            if !post_mode.is_open() {
-                rt.inc_fail_closed();
-                abort_tcp_stream(client);
-                return;
-            }
-            upstream_port = post_up;
-        }
-        let dial_res = tokio::select! {
-            biased;
-            _ = cut_rx.changed() => None,
-            r = rt.connect_selected(upstream_port, &host, port) => Some(r),
-        };
-        match dial_res {
-            None => {
-                rt.inc_fail_closed();
-                abort_tcp_stream(client);
-            }
-            Some(Ok((mut upstream, trailing))) => {
-                if !rt.fast_control().0.is_open() {
-                    rt.inc_fail_closed();
-                    abort_tcp_stream(client);
-                    abort_tcp_stream(upstream);
-                    return;
-                }
-                enable_tcp_keepalive(&upstream);
-                let ok_hdr = b"HTTP/1.1 200 Connection Established\r\n\r\n";
-                let write_client = if trailing.is_empty() {
-                    write_all_or_cut(&mut client, ok_hdr, &mut cut_rx, CLIENT_HANDSHAKE_TIMEOUT).await
-                } else {
-                    let mut combined = Vec::with_capacity(ok_hdr.len() + trailing.len());
-                    combined.extend_from_slice(ok_hdr);
-                    combined.extend_from_slice(&trailing);
-                    write_all_or_cut(&mut client, &combined, &mut cut_rx, CLIENT_HANDSHAKE_TIMEOUT).await
-                };
-                if let Err(cut) = write_client {
-                    rt.finish_write_err(cut, client, upstream);
-                    return;
-                }
-                if head.len() > header_end {
-                    if let Err(cut) = write_all_or_cut(&mut upstream, &head[header_end..], &mut cut_rx, UPSTREAM_CONNECT_TIMEOUT).await {
-                        rt.finish_write_err(cut, client, upstream);
-                        return;
-                    }
-                }
-                rt.total_allowed.fetch_add(1, Ordering::Relaxed);
-                rt.record_audit(&host, port, "CONNECT", "allowed");
-                if claude { rt.anomaly.mark_claude_activity(); if !trailing.is_empty() { rt.note_upstream_ok(); } }
-                relay_with_zero_ms_cut(rt, client, upstream, cut_rx, None, claude && trailing.is_empty(), claude).await;
-            }
-            Some(Err(err)) => {
-                handle_upstream_dial_err(&rt, &host, port, "CONNECT", upstream_port, &err).await;
-                write_error_reply(&mut client, b"HTTP/1.1 502 Bad Gateway\r\nX-Claude-Shield: upstream-unreachable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await;
-            }
-        }
-    } else {
-        if upstream_port == 0 { return write_error_reply(&mut client, b"HTTP/1.1 403 HTTPS Required\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await; }
-        let Some(body_len) = http_request_body_len(&head_str) else {
-            rt.record_audit(&host, port, "HTTP", "blocked_invalid");
-            write_error_reply(&mut client, b"HTTP/1.1 501 Not Implemented\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await;
+    if is_connect {
+        return forward_tunnel(client, rt, cut_rx, upstream_port, &host, port, Tunnel::Connect(&head[header_end..])).await;
+    }
+    if upstream_port == 0 { return write_error_reply(&mut client, b"HTTP/1.1 403 HTTPS Required\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await; }
+    let Some(body_len) = http_request_body_len(&head_str) else {
+        rt.record_audit(&host, port, "HTTP", "blocked_invalid");
+        write_error_reply(&mut client, b"HTTP/1.1 501 Not Implemented\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await;
+        return;
+    };
+    let claude = is_claude_service_host(&host);
+    if claude {
+        if !crate::gate_sentinel::fence_claude_pre_connect(&rt, upstream_port).await {
+            rt.inc_fail_closed();
+            let cur_mode = rt.fast_control().0;
+            rt.record_audit(&host, port, "HTTP", cur_mode.as_str());
+            let why_raw = rt.current_reason();
+            crate::gate_supervisor::record_leak_blocked_for_peer(&rt, &host, port, "HTTP", client.peer_addr().ok(), why_raw.clone()).await;
+            write_http_unavailable(&mut client, why_raw.as_deref().unwrap_or(cur_mode.as_str())).await;
             return;
-        };
-        let claude = is_claude_service_host(&host);
-        if claude {
-            if !crate::gate_sentinel::fence_claude_pre_connect(&rt, upstream_port).await {
-                rt.inc_fail_closed();
-                let cur_mode = rt.fast_control().0;
-                rt.record_audit(&host, port, "HTTP", cur_mode.as_str());
-                let why_raw = rt.current_reason();
-                crate::gate_supervisor::record_leak_blocked_for_peer(&rt, &host, port, "HTTP", client.peer_addr().ok(), why_raw.clone()).await;
-                let why = sanitize_header_value(&why_raw.unwrap_or_else(|| cur_mode.as_str().to_string()));
-                let resp = format!("HTTP/1.1 503 Service Unavailable\r\nX-Claude-Shield: {}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", why);
-                write_error_reply(&mut client, resp.as_bytes()).await;
-                return;
-            }
-            let (post_mode, post_up, _) = rt.fast_control();
-            if !post_mode.is_open() || post_up == 0 {
-                rt.inc_fail_closed();
-                abort_tcp_stream(client);
-                return;
-            }
-            upstream_port = post_up;
         }
-        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, upstream_port));
-        let connect_res = tokio::select! {
-            biased;
-            _ = cut_rx.changed() => None,
-            r = tokio::time::timeout(UPSTREAM_CONNECT_TIMEOUT, TcpStream::connect(addr)) => Some(r),
-        };
-        let mut upstream = match connect_res {
-            None => { rt.inc_fail_closed(); abort_tcp_stream(client); return; }
-            Some(Ok(Ok(s))) => s,
-            _ => {
-                if !is_claude_service_host(&host) { rt.note_upstream_error(); }
-                rt.record_audit(&host, port, "HTTP", "upstream_error");
-                crate::gate_supervisor::trip_on_backend_connect_loss(&rt, upstream_port).await;
-                write_error_reply(&mut client, b"HTTP/1.1 502 Bad Gateway\r\nX-Claude-Shield: upstream-unreachable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await;
-                return;
-            }
-        };
-        if !rt.fast_control().0.is_open() {
+        let (post_mode, post_up, _) = rt.fast_control();
+        if !post_mode.is_open() || post_up == 0 {
             rt.inc_fail_closed();
             abort_tcp_stream(client);
-            abort_tcp_stream(upstream);
             return;
         }
-        let _ = upstream.set_nodelay(true);
-        enable_tcp_keepalive(&upstream);
-        let (rewritten, body_left) = single_request_payload(&head, header_end, body_len);
-        if let Err(cut) = write_all_or_cut(&mut upstream, &rewritten, &mut cut_rx, UPSTREAM_CONNECT_TIMEOUT).await {
-            if !cut {
-                rt.record_audit(&host, port, "HTTP", "upstream_error");
-            }
-            rt.finish_write_err(cut, client, upstream);
-            return;
-        }
-        rt.total_allowed.fetch_add(1, Ordering::Relaxed);
-        rt.record_audit(&host, port, "HTTP", "allowed");
-        if claude { rt.anomaly.mark_claude_activity(); }
-        relay_with_zero_ms_cut(rt, client, upstream, cut_rx, Some(body_left), false, claude).await;
+        upstream_port = post_up;
     }
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, upstream_port));
+    let connect_res = tokio::select! {
+        biased;
+        _ = cut_rx.changed() => None,
+        r = tokio::time::timeout(UPSTREAM_CONNECT_TIMEOUT, TcpStream::connect(addr)) => Some(r),
+    };
+    let mut upstream = match connect_res {
+        None => { rt.inc_fail_closed(); abort_tcp_stream(client); return; }
+        Some(Ok(Ok(s))) => s,
+        _ => {
+            if !claude { rt.note_upstream_error(); }
+            rt.record_audit(&host, port, "HTTP", "upstream_error");
+            crate::gate_supervisor::trip_on_backend_connect_loss(&rt, upstream_port).await;
+            write_error_reply(&mut client, UPSTREAM_UNREACHABLE).await;
+            return;
+        }
+    };
+    if !rt.fast_control().0.is_open() {
+        rt.inc_fail_closed();
+        abort_tcp_stream(client);
+        abort_tcp_stream(upstream);
+        return;
+    }
+    let _ = upstream.set_nodelay(true);
+    enable_tcp_keepalive(&upstream);
+    let (rewritten, body_left) = single_request_payload(&head, header_end, body_len);
+    if let Err(cut) = write_all_or_cut(&mut upstream, &rewritten, &mut cut_rx, UPSTREAM_CONNECT_TIMEOUT).await {
+        if !cut {
+            rt.record_audit(&host, port, "HTTP", "upstream_error");
+        }
+        rt.finish_write_err(cut, client, upstream);
+        return;
+    }
+    rt.total_allowed.fetch_add(1, Ordering::Relaxed);
+    rt.record_audit(&host, port, "HTTP", "allowed");
+    if claude { rt.anomaly.mark_claude_activity(); }
+    relay_with_zero_ms_cut(rt, client, upstream, cut_rx, Some(body_left), false, claude).await;
 }
 
 async fn handle_socks5(mut client: TcpStream, rt: Arc<GateRuntime>, first_bytes: &[u8], mut cut_rx: watch::Receiver<u64>) {
@@ -610,7 +544,7 @@ async fn handle_socks5(mut client: TcpStream, rt: Arc<GateRuntime>, first_bytes:
     };
     let Some((host, port, client_trailing)) = request else { return };
 
-    let (mode, mut upstream_port, telemetry_block) = rt.fast_control();
+    let (mode, upstream_port, telemetry_block) = rt.fast_control();
     if !is_valid_proxy_host(&host) || is_forbidden_local_target(&host, port, rt.gate_port, upstream_port) {
         rt.record_audit(&host, port, "SOCKS5", "blocked_invalid");
         send_socks5_reply(&mut client, 0x02).await;
@@ -630,62 +564,94 @@ async fn handle_socks5(mut client: TcpStream, rt: Arc<GateRuntime>, first_bytes:
         send_socks5_reply(&mut client, 0x02).await;
         return;
     }
-    let claude = is_claude_service_host(&host);
+    forward_tunnel(client, rt, cut_rx, upstream_port, &host, port, Tunnel::Socks5(&client_trailing)).await;
+}
+
+enum Tunnel<'a> {
+    Connect(&'a [u8]),
+    Socks5(&'a [u8]),
+}
+
+// Both protocols can buffer payload with the handshake. Keep the original cut receiver
+// through the fence, dial, both buffered writes and relay so no transition is missed.
+async fn forward_tunnel(
+    mut client: TcpStream, rt: Arc<GateRuntime>, mut cut_rx: watch::Receiver<u64>,
+    mut upstream_port: u16, host: &str, port: u16, tunnel: Tunnel<'_>,
+) {
+    let (protocol, success, client_trailing): (_, &[u8], _) = match tunnel {
+        Tunnel::Connect(bytes) => ("CONNECT", b"HTTP/1.1 200 Connection Established\r\n\r\n", bytes),
+        Tunnel::Socks5(bytes) => ("SOCKS5", &[5, 0, 0, 1, 0, 0, 0, 0, 0, 0], bytes),
+    };
+    let claude = is_claude_service_host(host);
     if claude {
         if !crate::gate_sentinel::fence_claude_pre_connect(&rt, upstream_port).await {
             rt.inc_fail_closed();
-            rt.record_audit(&host, port, "SOCKS5", rt.fast_control().0.as_str());
-            crate::gate_supervisor::record_leak_blocked_for_peer(&rt, &host, port, "SOCKS5", client.peer_addr().ok(), rt.current_reason()).await;
-            send_socks5_reply(&mut client, 0x02).await;
+            let mode = rt.fast_control().0;
+            rt.record_audit(host, port, protocol, mode.as_str());
+            let reason = rt.current_reason();
+            crate::gate_supervisor::record_leak_blocked_for_peer(&rt, host, port, protocol, client.peer_addr().ok(), reason.clone()).await;
+            match tunnel {
+                Tunnel::Socks5(_) => send_socks5_reply(&mut client, 0x02).await,
+                Tunnel::Connect(_) if reason.as_deref() == Some("backend_restart") => {
+                    write_error_reply(&mut client, b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await;
+                }
+                Tunnel::Connect(_) => write_http_unavailable(&mut client, reason.as_deref().unwrap_or(mode.as_str())).await,
+            }
             return;
         }
         let (post_mode, post_up, _) = rt.fast_control();
         if !post_mode.is_open() {
             rt.inc_fail_closed();
-            abort_tcp_stream(client);
-            return;
+            return abort_tcp_stream(client);
         }
         upstream_port = post_up;
     }
-
-    let dial_res = tokio::select! {
+    let dial = tokio::select! {
         biased;
-        _ = cut_rx.changed() => None,
-        r = rt.connect_selected(upstream_port, &host, port) => Some(r),
-    };
-    match dial_res {
-        None => {
+        _ = cut_rx.changed() => {
             rt.inc_fail_closed();
-            abort_tcp_stream(client);
+            return abort_tcp_stream(client);
         }
-        Some(Ok((mut upstream, trailing))) => {
-            if !rt.fast_control().0.is_open() {
-                rt.inc_fail_closed();
-                abort_tcp_stream(client);
-                abort_tcp_stream(upstream);
-                return;
+        result = rt.connect_selected(upstream_port, host, port) => result,
+    };
+    let (mut upstream, trailing) = match dial {
+        Ok(pair) => pair,
+        Err(err) => {
+            handle_upstream_dial_err(&rt, host, port, protocol, upstream_port, &err).await;
+            match tunnel {
+                Tunnel::Socks5(_) => send_socks5_reply(&mut client, 0x04).await,
+                Tunnel::Connect(_) => write_error_reply(&mut client, UPSTREAM_UNREACHABLE).await,
             }
-            enable_tcp_keepalive(&upstream);
-            let mut reply = Vec::with_capacity(10 + trailing.len());
-            reply.extend_from_slice(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0]);
-            reply.extend_from_slice(&trailing);
-            if let Err(cut) = write_all_or_cut(&mut client, &reply, &mut cut_rx, CLIENT_HANDSHAKE_TIMEOUT).await {
-                rt.finish_write_err(cut, client, upstream);
-                return;
-            }
-            if !client_trailing.is_empty() {
-                if let Err(cut) = write_all_or_cut(&mut upstream, &client_trailing, &mut cut_rx, UPSTREAM_CONNECT_TIMEOUT).await { rt.finish_write_err(cut, client, upstream); return; }
-            }
-            rt.total_allowed.fetch_add(1, Ordering::Relaxed);
-            rt.record_audit(&host, port, "SOCKS5", "allowed");
-            if claude { rt.anomaly.mark_claude_activity(); if !trailing.is_empty() { rt.note_upstream_ok(); } }
-            relay_with_zero_ms_cut(rt, client, upstream, cut_rx, None, claude && trailing.is_empty(), claude).await;
+            return;
         }
-        Some(Err(err)) => {
-            handle_upstream_dial_err(&rt, &host, port, "SOCKS5", upstream_port, &err).await;
-            send_socks5_reply(&mut client, 0x04).await;
+    };
+    if !rt.fast_control().0.is_open() {
+        rt.inc_fail_closed();
+        abort_tcp_stream(client);
+        return abort_tcp_stream(upstream);
+    }
+    enable_tcp_keepalive(&upstream);
+    let write_client = if trailing.is_empty() {
+        write_all_or_cut(&mut client, success, &mut cut_rx, CLIENT_HANDSHAKE_TIMEOUT).await
+    } else {
+        let reply = [success, &trailing].concat();
+        write_all_or_cut(&mut client, &reply, &mut cut_rx, CLIENT_HANDSHAKE_TIMEOUT).await
+    };
+    if let Err(cut) = write_client {
+        return rt.finish_write_err(cut, client, upstream);
+    }
+    if !client_trailing.is_empty() {
+        if let Err(cut) = write_all_or_cut(&mut upstream, client_trailing, &mut cut_rx, UPSTREAM_CONNECT_TIMEOUT).await {
+            return rt.finish_write_err(cut, client, upstream);
         }
     }
+    rt.total_allowed.fetch_add(1, Ordering::Relaxed);
+    rt.record_audit(host, port, protocol, "allowed");
+    if claude {
+        rt.anomaly.mark_claude_activity();
+        if !trailing.is_empty() { rt.note_upstream_ok(); }
+    }
+    relay_with_zero_ms_cut(rt, client, upstream, cut_rx, None, claude && trailing.is_empty(), claude).await;
 }
 
 pub(crate) async fn dispatch_client(mut client: TcpStream, rt: Arc<GateRuntime>, mut cut_rx: watch::Receiver<u64>) {

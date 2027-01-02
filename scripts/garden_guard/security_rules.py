@@ -96,12 +96,7 @@ def check_self_use_no_retired_endpoints(errors: list[str]) -> None:
 
 # Retired-for-good paths: site, Guardian registry, relay, SKILL.md, OPS diary & retired/duplicate docs.
 _RETIRED_PREFIXES = ("site/", "server/", "docs/adr/")
-_RETIRED_FILES = (
-    "SKILL.md",
-    "V7_PROGRESS.md",
-    ".garden-baseline.json",
-    "scripts/deploy-site.sh",
-    ".github/workflows/deploy-site.yml",
+_RETIRED_DOCS = (
     "docs/OPS.md",
     "docs/AUDIT.md",
     "docs/PARITY.md",
@@ -109,6 +104,14 @@ _RETIRED_FILES = (
     "docs/PERFORMANCE.md",
     "docs/MOBILE_ARCHITECTURE.md",
     "docs/baseline.md",
+)
+_RETIRED_FILES = (
+    "SKILL.md",
+    "V7_PROGRESS.md",
+    ".garden-baseline.json",
+    "scripts/deploy-site.sh",
+    ".github/workflows/deploy-site.yml",
+    *_RETIRED_DOCS,
     "windows/installer/README.md",
 )
 # Stale / leaked / promotional / retired-doc tokens that must not survive in active docs.
@@ -121,13 +124,7 @@ _DOC_STALE_TOKENS = (
     "不联网领号",
     "编号待领取",
     "talent-ecs",
-    "docs/OPS.md",
-    "docs/AUDIT.md",
-    "docs/PARITY.md",
-    "docs/ARCHITECTURE.md",
-    "docs/PERFORMANCE.md",
-    "docs/MOBILE_ARCHITECTURE.md",
-    "docs/baseline.md",
+    *_RETIRED_DOCS,
     "docs/adr/",
     "V7_PROGRESS.md",
     "windows/installer/README.md",

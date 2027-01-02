@@ -56,8 +56,8 @@ struct GuardianHeroBanner: View {
             return "占总防护 \(pct)%"
         }()
         let tripSubText: String = {
-            if metrics.telemetryBlocked > 0 { return "同步拦遥测 \(formatNumber(metrics.telemetryBlocked))" }
-            return metrics.wakeTrips > 0 ? "另有睡眠暂停 \(formatNumber(metrics.wakeTrips))" : "零误断守护"
+            if metrics.telemetryBlocked > 0 { return "同步拦遥测 \(GuardianCount.format(metrics.telemetryBlocked))" }
+            return metrics.wakeTrips > 0 ? "另有睡眠暂停 \(GuardianCount.format(metrics.wakeTrips))" : "零误断守护"
         }()
         let recoverySubText: String = {
             if let fast = recovery.fastest { return "最快 \(ShieldTimelineRow.durationText(fast))复原" }
@@ -67,9 +67,9 @@ struct GuardianHeroBanner: View {
         return LazyVGrid(columns: cols, spacing: 10) {
             CommercialKpiCard(
                 title: "累计防护",
-                value: formatNumber(metrics.protections),
+                value: GuardianCount.format(metrics.protections),
                 unit: "次",
-                subtitle: metrics.protections > 0 ? "日均约 \(formatNumber(max(1, dailyAvg))) 次" : "持续平稳守护",
+                subtitle: metrics.protections > 0 ? "日均约 \(GuardianCount.format(max(1, dailyAvg))) 次" : "持续平稳守护",
                 delta: deltas.protections,
                 sparkline: sparks.protections,
                 tint: palette.claudeSpark,
@@ -81,7 +81,7 @@ struct GuardianHeroBanner: View {
 
             CommercialKpiCard(
                 title: "自动断流",
-                value: formatNumber(metrics.gateTrips),
+                value: GuardianCount.format(metrics.gateTrips),
                 unit: "次",
                 subtitle: tripSubText,
                 delta: deltas.trips,
@@ -93,7 +93,7 @@ struct GuardianHeroBanner: View {
 
             CommercialKpiCard(
                 title: "拦截泄露",
-                value: formatNumber(metrics.leaksBlocked),
+                value: GuardianCount.format(metrics.leaksBlocked),
                 unit: "次",
                 subtitle: leakShareText,
                 delta: deltas.leaks,
@@ -201,7 +201,7 @@ struct GuardianHeroBanner: View {
             HStack(spacing: 6) {
                 ZStack {
                     if shouldPulse {
-                        PulsingOpacityView(isActive: isVisible, duration: 2.2, minOpacity: 0.14, maxOpacity: 0.55) {
+                        PulsingOpacityView(isActive: isVisible, minOpacity: 0.14, maxOpacity: 0.55) {
                             Circle().fill(dot.opacity(0.45))
                         }
                         .frame(width: 12, height: 12)
@@ -306,16 +306,6 @@ struct GuardianHeroBanner: View {
             activeFilter = (activeFilter == target) ? .all : target
         }
     }
-
-    private func formatNumber(_ value: UInt64) -> String {
-        Self.numFormatter.string(from: NSNumber(value: value)) ?? "\(value)"
-    }
-
-    private static let numFormatter: NumberFormatter = {
-        let f = NumberFormatter()
-        f.numberStyle = .decimal
-        return f
-    }()
 }
 
 private struct CommercialKpiCard: View {

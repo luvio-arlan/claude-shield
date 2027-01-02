@@ -167,7 +167,7 @@ extension ShieldPopoverView {
     var purityPanel: some View {
         VStack(spacing: 8) {
             if let p = vm.measuredPurity {
-                let pc = purityColor(p.purity_score)
+                let pc = palette.purityColor(p.purity_score)
                 if let note = vm.purityHistoryNote {
                     HStack(spacing: 6) {
                         Image(systemName: "clock.arrow.circlepath")

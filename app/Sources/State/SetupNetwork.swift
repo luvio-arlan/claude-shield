@@ -44,7 +44,7 @@ extension SetupWizardState {
                     self.targetTZ = res.detected_tz
                     if self.isFirstRun, self.profileName == initialName, self.profileName == "主力身份" || self.profileName.hasPrefix("主力身份 ·") {
                         let city = res.city.isEmpty
-                            ? (res.detected_tz.split(separator: "/").last.map { $0.replacingOccurrences(of: "_", with: " ") } ?? "")
+                            ? (TimeZone.cityLabel(for: res.detected_tz) ?? "")
                             : res.city
                         if !city.isEmpty { self.profileName = "主力身份 · \(city)" }
                     }

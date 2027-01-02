@@ -428,19 +428,22 @@ fn quiesce_claude_processes(cfg: &ShieldConfig) -> u32 {
     }
 
     if signaled > 0 {
-        let deadline = Instant::now() + Duration::from_millis(2500);
-        while Instant::now() < deadline {
-            let desktop_alive = !crate::proc_audit::find_all_claude_desktop_bundle_pids().is_empty();
-            let cli_alive = cli_pids
-                .iter()
-                .filter_map(|p| p.parse::<i32>().ok())
-                .filter(|&p| p > 1 && p != self_pid)
-                .any(|p| unsafe { libc::kill(p, 0) } == 0);
-            if !desktop_alive && !cli_alive && !is_aegis_running(cfg) {
-                break;
+        let wait_for_exit = |timeout_ms, poll_ms| {
+            let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+            while Instant::now() < deadline {
+                let desktop_alive = !crate::proc_audit::find_all_claude_desktop_bundle_pids().is_empty();
+                let cli_alive = cli_pids
+                    .iter()
+                    .filter_map(|p| p.parse::<i32>().ok())
+                    .filter(|&p| p > 1 && p != self_pid)
+                    .any(|p| unsafe { libc::kill(p, 0) } == 0);
+                if !desktop_alive && !cli_alive && !is_aegis_running(cfg) {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(poll_ms));
             }
-            thread::sleep(Duration::from_millis(120));
-        }
+        };
+        wait_for_exit(2500, 120);
         let mut hard_killed = false;
         if !crate::proc_audit::find_all_claude_desktop_bundle_pids().is_empty() {
             crate::guard::kill_claude_desktop();
@@ -462,19 +465,7 @@ fn quiesce_claude_processes(cfg: &ShieldConfig) -> u32 {
             hard_killed = true;
         }
         if hard_killed {
-            let reap_deadline = Instant::now() + Duration::from_millis(1500);
-            while Instant::now() < reap_deadline {
-                let desktop_alive = !crate::proc_audit::find_all_claude_desktop_bundle_pids().is_empty();
-                let cli_alive = cli_pids
-                    .iter()
-                    .filter_map(|p| p.parse::<i32>().ok())
-                    .filter(|&p| p > 1 && p != self_pid)
-                    .any(|p| unsafe { libc::kill(p, 0) } == 0);
-                if !desktop_alive && !cli_alive && !is_aegis_running(cfg) {
-                    break;
-                }
-                thread::sleep(Duration::from_millis(50));
-            }
+            wait_for_exit(1500, 50);
         }
     }
     signaled
@@ -486,10 +477,6 @@ fn purify_desktop(
     allowed_roots: &[PathBuf],
     residuals: &mut Vec<PurifyResidual>,
 ) -> (u64, u32, bool) {
-    let mut freed = 0u64;
-    let mut removed = 0u32;
-    let mut ok = true;
-
     let data_dir = desktop_dir_for_profile(cfg, profile);
     #[cfg(windows)]
     let mut targets = if crate::space_purify_scan::is_shield_win_locale_pin_dir(&data_dir) {
@@ -502,6 +489,21 @@ fn purify_desktop(
     if profile.is_primary {
         targets.extend(primary_desktop_aux_paths(&cfg.home_dir));
     }
+    remove_purify_targets(targets, allowed_roots, residuals, "desktop", "Claude Desktop", "请先彻底退出 Claude 桌面版后重试净尘")
+}
+
+fn remove_purify_targets(
+    targets: Vec<PathBuf>,
+    allowed_roots: &[PathBuf],
+    residuals: &mut Vec<PurifyResidual>,
+    category: &str,
+    default_name: &str,
+    hint: &str,
+) -> (u64, u32, bool) {
+    let mut freed = 0u64;
+    let mut removed = 0u32;
+    let mut ok = true;
+
     for path in targets {
         if fs::symlink_metadata(&path).is_err() {
             continue;
@@ -516,10 +518,10 @@ fn purify_desktop(
             Err(e) => {
                 ok = false;
                 residuals.push(PurifyResidual {
-                    category: "desktop".to_string(),
-                    label: path.file_name().and_then(|n| n.to_str()).unwrap_or("Claude Desktop").to_string(),
+                    category: category.to_string(),
+                    label: path.file_name().and_then(|n| n.to_str()).unwrap_or(default_name).to_string(),
                     reason: e,
-                    hint: "请先彻底退出 Claude 桌面版后重试净尘".to_string(),
+                    hint: hint.to_string(),
                 });
             }
         }
@@ -535,10 +537,7 @@ fn purify_cli_and_keychain(
     marker: &mut PurifyInflightMarker,
     residuals: &mut Vec<PurifyResidual>,
 ) -> (u64, u32, AssetStats, bool) {
-    let mut freed = 0u64;
-    let mut removed = 0u32;
     let mut retained = AssetStats::default();
-    let mut ok = true;
     let cli_dir = cli_dir_for_profile(cfg, profile);
 
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
@@ -570,28 +569,9 @@ fn purify_cli_and_keychain(
     }
     cli_targets.extend(claude_json_backup_paths(&cli_dir));
     cli_targets.push(cli_dir.clone());
-    for path in cli_targets {
-        if fs::symlink_metadata(&path).is_err() {
-            continue;
-        }
-        match SafePurifyTarget::resolve(allowed_roots, path.to_path_buf())
-            .and_then(|t| t.remove_safely())
-        {
-            Ok((b, c)) => {
-                freed = freed.saturating_add(b);
-                removed = removed.saturating_add(c);
-            }
-            Err(e) => {
-                ok = false;
-                residuals.push(PurifyResidual {
-                    category: "cli".to_string(),
-                    label: path.file_name().and_then(|n| n.to_str()).unwrap_or(".claude").to_string(),
-                    reason: e,
-                    hint: "请关闭所有终端里的 claude 会话后重试".to_string(),
-                });
-            }
-        }
-    }
+    let (freed, mut removed, mut ok) = remove_purify_targets(
+        cli_targets, allowed_roots, residuals, "cli", ".claude", "请关闭所有终端里的 claude 会话后重试",
+    );
 
     if !marker.assets.is_empty() {
         match recovery::restore_staged(cfg, &cli_dir, marker) {

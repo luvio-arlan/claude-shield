@@ -27,7 +27,7 @@ struct AegisShieldPill: View {
         let prof = guardian.identity?.profile_name ?? ""
         if !prof.isEmpty { return prof }
         let tz = guardian.identity?.timezone ?? ""
-        let city = tz.split(separator: "/").last.map { $0.replacingOccurrences(of: "_", with: " ") } ?? ""
+        let city = TimeZone.cityLabel(for: tz) ?? ""
         return city.isEmpty ? s.statusReady : "\(city) · EN"
     }
 
@@ -123,42 +123,15 @@ struct AegisIdentityPanel: View {
 
             if model.isPrivate {
                 let sharedIP = guardian.exit?.proxy_ip ?? guardian.runtime?.expected_ip ?? s.currentSpaceExitFallback
-                HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: "exclamationmark.shield.fill")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundColor(palette.warnAmber)
-                        .padding(.top, 1.5)
-                    Text(s.privateSharedIPCompact(sharedIP))
-                        .font(.system(size: 11))
-                        .foregroundColor(palette.inkPrimary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .lineSpacing(2)
-                }
-                .padding(.horizontal, 11)
-                .padding(.vertical, 9)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(palette.amberBannerBg))
-                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(palette.amberBannerBorder, lineWidth: 0.8))
+                warningBanner(icon: "exclamationmark.shield.fill", message: s.privateSharedIPCompact(sharedIP))
             }
 
             if guardian.isNonGlobalProxyMode {
                 let isDirect = guardian.normalizedProxyMode == "direct"
-                HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: isDirect ? "exclamationmark.triangle.fill" : "globe.americas.fill")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundColor(palette.warnAmber)
-                        .padding(.top, 1.5)
-                    Text(isDirect ? s.proxyDirectWarning : s.proxyRuleWarning)
-                        .font(.system(size: 11))
-                        .foregroundColor(palette.inkPrimary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .lineSpacing(2)
-                }
-                .padding(.horizontal, 11)
-                .padding(.vertical, 9)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(palette.amberBannerBg))
-                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(palette.amberBannerBorder, lineWidth: 0.8))
+                warningBanner(
+                    icon: isDirect ? "exclamationmark.triangle.fill" : "globe.americas.fill",
+                    message: isDirect ? s.proxyDirectWarning : s.proxyRuleWarning
+                )
             } else if !guardian.isGlobalProxyMode {
                 Text(s.proxyGlobalHint)
                     .font(.system(size: 11))
@@ -231,6 +204,25 @@ struct AegisIdentityPanel: View {
                 }
             }
         }
+    }
+
+    private func warningBanner(icon: String, message: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: icon)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(palette.warnAmber)
+                .padding(.top, 1.5)
+            Text(message)
+                .font(.system(size: 11))
+                .foregroundColor(palette.inkPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+                .lineSpacing(2)
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(palette.amberBannerBg))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(palette.amberBannerBorder, lineWidth: 0.8))
     }
 
     private func row(_ key: String, _ value: String, valueColor: Color? = nil, last: Bool = false) -> some View {

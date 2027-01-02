@@ -71,10 +71,8 @@ struct LocalDefenseModel: Codable, Sendable, Equatable {
     var isDesktopBypassLocked: Bool { desktop_bypass_locked ?? true }
     var allDesktopPIDs: [String] { desktop_pids ?? desktop_pid.map { [$0] } ?? [] }
     var activeCLIPIDs: [String] { active_cli_pids ?? [] }
-    var unprotectedCLIDetails: [String] { unprotected_cli_details ?? [] }
     var isGateRunning: Bool { gate_running ?? false }
     var gateModeValue: String { gate_mode ?? "stopped" }
-    var isPfGuardConfigured: Bool { pf_guard_configured ?? false }
 }
 
 /// One 用法守则 finding (`core/src/usage_guard.rs`). Copy arrives ready to show.
@@ -499,23 +497,6 @@ struct PfGuardStatusModel: Codable, Sendable, Equatable {
 
 // MARK: - Aegis (the single isolated browser) & Autopilot
 
-struct AegisIdentityModel: Codable, Sendable, Equatable {
-    let profile_id: String
-    let profile_name: String
-    let profile_color: String
-    let store_uuid: String
-    let timezone: String
-    let language: String
-    let accept_language: String
-    let platform: String
-    let webrtc: String
-
-    /// "Los Angeles" from "America/Los_Angeles".
-    var cityName: String {
-        timezone.split(separator: "/").last.map { $0.replacingOccurrences(of: "_", with: " ") } ?? timezone
-    }
-}
-
 struct AegisStatusModel: Codable, Sendable, Equatable {
     let brand: String
     let installed: Bool
@@ -532,8 +513,6 @@ struct AegisStatusModel: Codable, Sendable, Equatable {
     var normalizedProxyMode: String? {
         proxy_mode?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
-
-    var isGlobalProxyMode: Bool { normalizedProxyMode == "global" }
 
     var isNonGlobalProxyMode: Bool {
         guard let mode = normalizedProxyMode, !mode.isEmpty else { return false }
@@ -603,7 +582,7 @@ struct IdentityProfileModel: Codable, Sendable, Identifiable, Equatable {
     let mihomo_node: String?
 
     var cityName: String {
-        target_tz.split(separator: "/").last.map { $0.replacingOccurrences(of: "_", with: " ") } ?? target_tz
+        TimeZone.cityLabel(for: target_tz) ?? target_tz
     }
 }
 

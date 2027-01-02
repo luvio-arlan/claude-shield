@@ -7,18 +7,6 @@ import Darwin
 // strict SUBSETS of the Rust structs (Codable ignores extra keys) and garden-guard verifies that
 // every field below exists on the Rust side.
 
-struct AegisIdentityModel: Codable, Sendable, Equatable {
-    let profile_id: String
-    let profile_name: String
-    let profile_color: String
-    let store_uuid: String
-    let timezone: String
-    let language: String
-    let accept_language: String
-    let platform: String
-    let webrtc: String
-}
-
 /// Exact match with Rust `AegisRuntime`.
 struct AegisRuntimeModel: Codable, Sendable {
     let ok: Bool

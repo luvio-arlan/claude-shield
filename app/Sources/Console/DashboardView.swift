@@ -41,32 +41,17 @@ struct ShieldDashboardView: View {
     var isDark: Bool { colorScheme == .dark }
     var palette: ShieldPalette { glass.palette(isDark: isDark, reduceTransparency: reduceTransparency) }
 
-    var canvasBg: Color { palette.canvasBg }
-    var sidebarBg: Color { palette.sidebarBg }
     var titaniumAccent: Color { palette.titaniumAccent }
     var safeGreen: Color { palette.safeGreen }
     var dangerRed: Color { palette.dangerRed }
     var warnAmber: Color { palette.warnAmber }
     var accentColor: Color { vm.statusPresentation.accentColor(in: palette) }
     var cardSurface: Color { palette.cardSurface }
-    var cardBorder: Color { palette.cardBorder }
     var cardShadow: Color { palette.cardShadow }
     var dividerColor: Color { palette.dividerColor }
     var inkPrimary: Color { palette.inkPrimary }
     var labelColor: Color { palette.labelColor }
     var subtleLabelColor: Color { palette.subtleLabelColor }
-
-    func purityColor(_ score: Int) -> Color {
-        ShieldMetricsStyle.purityColor(score, safe: safeGreen, warn: warnAmber, danger: dangerRed)
-    }
-
-    func latencyColor(_ ms: Int) -> Color {
-        ShieldMetricsStyle.latencyColor(ms, safe: safeGreen, warn: warnAmber, danger: dangerRed)
-    }
-
-    func apiLatencyColor(_ ms: Int, jitter: Int?) -> Color {
-        ShieldMetricsStyle.apiLatencyColor(ms, jitter: jitter, safe: safeGreen, warn: warnAmber, danger: dangerRed)
-    }
 
     var body: some View {
         Group {
@@ -373,7 +358,7 @@ struct ShieldDashboardView: View {
             section: section,
             active: nav.selectedSection == section,
             purityScore: section == .purity ? vm.freshPurity?.purity_score : nil,
-            purityColor: vm.freshPurity.map { purityColor($0.purity_score) },
+            purityColor: vm.freshPurity.map { palette.purityColor($0.purity_score) },
             aegisRunning: section == .browser && (vm.aegisStatus?.running == true),
             profileCount: section == .spaces ? (vm.profileStore?.profiles.count ?? 0) : 0,
             gallerySeal: section == .gallery && events.hasLoaded ? events.boardSnapshot.tier.edition.sealGlyph : nil,

@@ -80,12 +80,12 @@ def _check_dto_pair_list(all_rust: str, swift_models: str, errors: list[str]) ->
 
 
 def _check_aegis_subset_dtos(all_rust: str, errors: list[str]) -> None:
-    aegis_text = read_text(BROWSER_SOURCES_DIR / "AegisCore.swift")
+    aegis_text = read_text(BROWSER_SOURCES_DIR / "AegisCore.swift") + "\n" + read_text(app_file("AegisIdentityModel.swift"))
     for rust_name, swift_name, exact in _AEGIS_DTO_SPECS:
         r_fields = set(parse_rust_struct_fields(all_rust, rust_name))
         s_fields = set(parse_swift_struct_fields(aegis_text, swift_name))
         if not r_fields or not s_fields:
-            errors.append(fail("AEGIS_DTO_PARITY", f"Could not locate Rust `{rust_name}` / Aegis `{swift_name}`.", "Keep Aegis DTOs declared in browser/Sources/AegisCore.swift."))
+            errors.append(fail("AEGIS_DTO_PARITY", f"Could not locate Rust `{rust_name}` / Aegis `{swift_name}`.", "Keep Aegis DTOs in AegisCore.swift and the shared AegisIdentityModel.swift."))
             continue
         unknown = sorted(s_fields - r_fields)
         missing = sorted(r_fields - s_fields) if exact else []
@@ -97,7 +97,7 @@ def check_rust_swift_dto_parity(errors: list[str]) -> None:
     if not MODELS_SWIFT.exists():
         errors.append(fail("SWIFT_MODELS_MISSING", "Missing app/Sources/State/Models.swift.", "Define all Swift DTO models in app/Sources/State/Models.swift."))
         return
-    swift_models = "\n".join(read_text(p) for p in (MODELS_SWIFT, app_file("SpacePurifyModels.swift")))
+    swift_models = "\n".join(read_text(p) for p in (MODELS_SWIFT, app_file("SpacePurifyModels.swift"), app_file("AegisIdentityModel.swift")))
     all_rust = "\n".join(p.read_text(encoding="utf-8") for p in rust_files())
     _check_dto_pair_list(all_rust, swift_models, errors)
     _check_aegis_subset_dtos(all_rust, errors)

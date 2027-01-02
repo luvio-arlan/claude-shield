@@ -172,7 +172,7 @@ struct GuardianTrendAreaChartCard: View {
                     .foregroundColor(palette.inkPrimary)
                 Text("·")
                     .foregroundColor(palette.subtleLabelColor)
-                Text("\(formatNum(value(of: b))) 次")
+                Text("\(GuardianCount.format(value(of: b))) 次")
                     .font(.system(size: 11.5, weight: .bold, design: .monospaced))
                     .foregroundColor(activeTint)
                 if focus.value == .total && b.trips > 0 {
@@ -182,11 +182,11 @@ struct GuardianTrendAreaChartCard: View {
                         .monospacedDigit()
                 }
             } else if rawPeak > 0 {
-                Text("合计 \(formatNum(totalSum))")
+                Text("合计 \(GuardianCount.format(totalSum))")
                     .font(ShieldType.caption2Semibold)
                     .foregroundColor(palette.labelColor)
                     .monospacedDigit()
-                Text("· 峰值 \(formatNum(rawPeak))")
+                Text("· 峰值 \(GuardianCount.format(rawPeak))")
                     .font(ShieldType.caption2Medium)
                     .foregroundColor(palette.subtleLabelColor)
                     .monospacedDigit()
@@ -332,16 +332,6 @@ struct GuardianTrendAreaChartCard: View {
         }
         return "\(v)"
     }
-
-    private func formatNum(_ v: UInt64) -> String {
-        Self.numFormatter.string(from: NSNumber(value: v)) ?? "\(v)"
-    }
-
-    private static let numFormatter: NumberFormatter = {
-        let f = NumberFormatter()
-        f.numberStyle = .decimal
-        return f
-    }()
 }
 
 struct GuardianCauseDonutCard: View {
@@ -489,7 +479,7 @@ struct GuardianCauseDonutCard: View {
                         .foregroundColor(isSelected ? color : palette.inkPrimary)
                         .lineLimit(1)
                     Spacer(minLength: 4)
-                    Text(formatNum(slice.count))
+                    Text(GuardianCount.format(slice.count))
                         .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
                         .foregroundColor(palette.inkPrimary)
                         .fixedSize(horizontal: true, vertical: false)
@@ -524,16 +514,6 @@ struct GuardianCauseDonutCard: View {
         let pct = Int((share * 100).rounded())
         return (pct == 0 && count > 0) ? "<1%" : "\(pct)%"
     }
-
-    private func formatNum(_ v: UInt64) -> String {
-        Self.numFormatter.string(from: NSNumber(value: v)) ?? "\(v)"
-    }
-
-    private static let numFormatter: NumberFormatter = {
-        let f = NumberFormatter()
-        f.numberStyle = .decimal
-        return f
-    }()
 
     private func sliceColor(index: Int, slice: GuardianCauseSlice) -> Color {
         if !showingCauses {
@@ -603,11 +583,11 @@ struct GuardianRhythmHeatmapCard: View {
             if mode.value == 0, let idx = hoverDayIdx.value, idx >= 0, idx < dailyHeat.count {
                 let c = dailyHeat[idx]
                 if c.trips + c.leaks == 0 { return "\(c.shortDate)（\(c.weekdayLabel)）· 零风险静默守护" }
-                return "\(c.shortDate)（\(c.weekdayLabel)）· 断流 \(formatNum(c.trips)) · 拦截 \(formatNum(c.leaks))"
+                return "\(c.shortDate)（\(c.weekdayLabel)）· 断流 \(GuardianCount.format(c.trips)) · 拦截 \(GuardianCount.format(c.leaks))"
             }
             if mode.value == 1, let idx = hoverHourIdx.value, idx >= 0, idx < hourlySlots.count {
                 let s = hourlySlots[idx]
-                return s.riskCount > 0 ? "\(s.label) 时段 · 累计风险防护 \(formatNum(s.riskCount)) 次" : "\(s.label) 时段 · 平稳零风险"
+                return s.riskCount > 0 ? "\(s.label) 时段 · 累计风险防护 \(GuardianCount.format(s.riskCount)) 次" : "\(s.label) 时段 · 平稳零风险"
             }
             if let peak = peakHour {
                 return "静默零风险 \(quietDays)/\(totalDays) 天（\(quietPct)%）· 高发时段 \(peak.label)"
@@ -727,14 +707,4 @@ struct GuardianRhythmHeatmapCard: View {
         default: return palette.claudeSpark
         }
     }
-
-    private func formatNum(_ v: UInt64) -> String {
-        Self.numFormatter.string(from: NSNumber(value: v)) ?? "\(v)"
-    }
-
-    private static let numFormatter: NumberFormatter = {
-        let f = NumberFormatter()
-        f.numberStyle = .decimal
-        return f
-    }()
 }

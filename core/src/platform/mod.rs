@@ -15,6 +15,22 @@ use std::path::{Path, PathBuf};
 #[cfg(windows)]
 pub mod windows;
 
+#[cfg(unix)]
+pub(crate) const LSREGISTER: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
+
+#[cfg(unix)]
+pub(crate) fn lsregister(action: &str, path: &Path) {
+    use std::process::{Command, Stdio};
+    if Path::new(LSREGISTER).exists() {
+        let _ = Command::new(LSREGISTER)
+            .arg(action)
+            .arg(path)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct PfGuardStatus {
     pub anchor_name: String,

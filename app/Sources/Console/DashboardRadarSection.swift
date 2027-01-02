@@ -114,7 +114,7 @@ extension ShieldDashboardView {
                         }
                     }
                 } else if let p = vm.freshPurity {
-                    let pc = purityColor(p.purity_score)
+                    let pc = palette.purityColor(p.purity_score)
                     let pTone: ShieldTone = p.purity_score >= LaunchGuardContext.safePurityThreshold ? .good : (p.purity_score >= 60 ? .warn : .danger)
                     Button(action: {
                         withAnimation(ShieldMotion.snappySpring) {

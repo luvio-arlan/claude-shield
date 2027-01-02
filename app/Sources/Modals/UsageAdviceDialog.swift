@@ -33,7 +33,6 @@ struct UsageAdviceDialogView: View {
 
     @ObservedObject private var glass = ShieldGlassAppearance.shared
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @StateObject private var appeared = LocalState(false)
 

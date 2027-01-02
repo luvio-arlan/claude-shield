@@ -63,31 +63,33 @@ mod macos {
         Some(u64::from_ne_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]))
     }
 
+    // Each snapshot starts and ends with an xinpgen header. A malformed record
+    // terminates iteration without discarding earlier complete TCP records.
+    fn pcb_records(data: &[u8]) -> impl Iterator<Item = (u32, &[u8])> {
+        let header = read_u32_ne(data, 0).unwrap_or_default() as usize;
+        let mut off = header;
+        std::iter::from_fn(move || {
+            if header < 16 || data.len() < 24 { return None; }
+            let len = read_u32_ne(data, off)? as usize;
+            let end = off.checked_add(len)?;
+            if len < 8 || (len == header && end == data.len()) { return None; }
+            let record = data.get(off..end)?;
+            off = off.checked_add(len.checked_add(7)? & !7)?;
+            Some((read_u32_ne(record, 4)?, record))
+        })
+    }
+
     /// Parse raw `net.inet.tcp.pcblist_n` buffer for a `TCPS_LISTEN` socket on `port`.
     /// Returns `(pid, socket_generation)` where `socket_generation` changes on any socket rebind.
     pub(crate) fn parse_listener_from_pcblist_n(data: &[u8], port: u16) -> Option<(u32, u64)> {
-        if port == 0 || data.len() < 24 {
+        if port == 0 {
             return None;
         }
-        let xig_len = read_u32_ne(data, 0)? as usize;
-        if xig_len < 16 || xig_len >= data.len() {
-            return None;
-        }
-        let mut off = xig_len;
         let mut cur_so: Option<(u32, u64)> = None;
         let mut cur_inp: Option<(u16, u16)> = None;
         let mut best: Option<(u32, u64)> = None;
 
-        while off + 8 <= data.len() {
-            let rlen = read_u32_ne(data, off)? as usize;
-            let rkind = read_u32_ne(data, off + 4)?;
-            if rlen < 8 || off.checked_add(rlen).is_none_or(|end| end > data.len()) {
-                break;
-            }
-            if rlen == xig_len && off + rlen == data.len() {
-                break;
-            }
-            let rec = &data[off..off + rlen];
+        for (rkind, rec) in pcb_records(data) {
             match rkind {
                 XSO_SOCKET if rec.len() >= MIN_XSOCKET_N_LEN => {
                     let pid = read_i32_ne(rec, OFF_SO_LAST_PID).unwrap_or(0);
@@ -114,33 +116,17 @@ mod macos {
                 }
                 _ => {}
             }
-            let aligned = (rlen.checked_add(7)?) & !7;
-            off = off.checked_add(aligned)?;
         }
         best
     }
 
     pub(super) fn parse_client_from_pcblist_n(data: &[u8], client_port: u16, server_port: u16) -> Option<u32> {
-        if client_port == 0 || server_port == 0 || data.len() < 24 {
+        if client_port == 0 || server_port == 0 {
             return None;
         }
-        let xig_len = read_u32_ne(data, 0)? as usize;
-        if xig_len < 16 || xig_len >= data.len() {
-            return None;
-        }
-        let mut off = xig_len;
         let mut cur_pid: Option<u32> = None;
         let mut ports_match = false;
-        while off + 8 <= data.len() {
-            let rlen = read_u32_ne(data, off)? as usize;
-            let rkind = read_u32_ne(data, off + 4)?;
-            if rlen < 8 || off.checked_add(rlen).is_none_or(|end| end > data.len()) {
-                break;
-            }
-            if rlen == xig_len && off + rlen == data.len() {
-                break;
-            }
-            let rec = &data[off..off + rlen];
+        for (rkind, rec) in pcb_records(data) {
             match rkind {
                 XSO_SOCKET if rec.len() >= MIN_XSOCKET_N_LEN => {
                     let pid = read_i32_ne(rec, OFF_SO_LAST_PID).unwrap_or(0);
@@ -161,8 +147,6 @@ mod macos {
                 }
                 _ => {}
             }
-            let aligned = (rlen.checked_add(7)?) & !7;
-            off = off.checked_add(aligned)?;
         }
         None
     }

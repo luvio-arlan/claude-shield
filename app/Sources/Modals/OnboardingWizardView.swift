@@ -298,19 +298,7 @@ struct OnboardingWizardView: View {
                         }
                     }
 
-                    PurifyCategoryGrid(categories: scan.categories, palette: palette)
-
-                    PurifyPreserveOptionsBar(
-                        preservableAssets: scan.preservable_assets,
-                        bookmarkCount: scan.aegis_bookmark_count,
-                        preserveCLIAssets: $purify.preserveCLIAssets,
-                        preserveAegisBookmarks: $purify.preserveAegisBookmarks,
-                        palette: palette
-                    )
-
-                    if !scan.env_warnings.isEmpty {
-                        PurifyEnvWarningsCard(warnings: scan.env_warnings, palette: palette)
-                    }
+                    PurifyScanDetails(scan: scan, purify: purify, palette: palette)
 
                     Rectangle().fill(palette.dividerColor).frame(height: 1)
 

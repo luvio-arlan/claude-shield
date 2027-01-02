@@ -90,5 +90,4 @@ struct PurifyExecutionReportModel: Codable, Sendable, Equatable {
     let summary: String
 
     var shortNewStoreID: String { String(new_store_uuid.prefix(8)) }
-    var shortOldStoreID: String { String(old_store_uuid.prefix(8)) }
 }

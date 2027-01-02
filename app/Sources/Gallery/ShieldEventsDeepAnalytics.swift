@@ -145,8 +145,8 @@ struct GuardianPeriodDelta: Equatable {
 
     var tooltipText: String? {
         guard let resolved = status else { return nil }
-        let curStr = Self.fmt(current)
-        let prevStr = Self.fmt(previous)
+        let curStr = GuardianCount.format(current)
+        let prevStr = GuardianCount.format(previous)
         let curLabel = scope == .week ? "本周" : "近 15 天"
         if previous == 0 {
             return "\(curLabel)累计 \(curStr) 次，上周期为 0 次 · 异常触发偏多"
@@ -172,7 +172,7 @@ struct GuardianPeriodDelta: Equatable {
     private func referenceLabel(prevStr: String) -> String {
         let safeExp = baselineExpected.isFinite ? max(0.0, min(Double(UInt64.max / 2), baselineExpected.rounded())) : 0.0
         let expStr = safeExp >= 1.0
-            ? "约 \(Self.fmt(UInt64(safeExp))) 次"
+            ? "约 \(GuardianCount.format(UInt64(safeExp))) 次"
             : "不足 1 次，上期共 \(prevStr) 次"
         if scope == .week {
             let fullWeek = currentDays >= 6.95 && previousDays >= 6.95
@@ -184,16 +184,6 @@ struct GuardianPeriodDelta: Equatable {
         let days = previousDays.isFinite ? max(1, Int(min(3650.0, previousDays.rounded()))) : 1
         return "前 \(days) 天同节奏（\(expStr)）"
     }
-
-    private static func fmt(_ value: UInt64) -> String {
-        numFormatter.string(from: NSNumber(value: value)) ?? "\(value)"
-    }
-
-    private static let numFormatter: NumberFormatter = {
-        let f = NumberFormatter()
-        f.numberStyle = .decimal
-        return f
-    }()
 }
 
 struct GuardianScopedDeltas: Equatable {

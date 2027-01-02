@@ -330,21 +330,6 @@ extension ShieldEventModel {
         default: return "checklist"
         }
     }
-
-    var tone: ShieldTone {
-        switch kind {
-        case "gate_trip", "leak_blocked": return isSleepRelated ? .info : .warn
-        case "gate_restore", "usage_blocked": return .good
-        case "usage_alert": return .warn
-        case "telemetry_blocked", "node_switch", "profile_switch": return .info
-        case "space_purify": return detail == "clean" ? .good : .warn
-        case "purity_change":
-            let parts = detail.split(separator: ":").compactMap { Int($0) }
-            return parts.count == 2 && parts[1] < parts[0] ? .warn : .good
-        case "patrol_result": return detail == "passed" ? .good : (detail == "offline" ? .neutral : .warn)
-        default: return .neutral
-        }
-    }
 }
 
 // MARK: - Patrol run details (what "自动巡检发现 N 项需要注意" actually found)

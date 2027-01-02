@@ -2,6 +2,22 @@ import Foundation
 
 // MARK: - 防护记录 Analytics Engine (100% derived from local shield-events.jsonl — zero fake metrics)
 
+enum GuardianCount {
+    private static let formatter: NumberFormatter = {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        return formatter
+    }()
+
+    static func format(_ value: UInt64) -> String {
+        formatter.string(from: NSNumber(value: value)) ?? "\(value)"
+    }
+
+    static func format(_ value: Int) -> String {
+        formatter.string(from: NSNumber(value: value)) ?? "\(value)"
+    }
+}
+
 enum EventsTimeScope: String, CaseIterable, Identifiable {
     case week
     case month
@@ -82,18 +98,11 @@ struct GuardianTier: Equatable {
     let level: Int
     let title: String
     let power: Int
-    let minPower: Int
     let nextPower: Int?
     let nextTitle: String?
 
     var edition: GuardianRankEdition {
         GuardianRankEdition.all.first(where: { $0.level == level }) ?? GuardianRankEdition.all[0]
-    }
-
-    var progress: Double {
-        guard let next = nextPower, next > minPower else { return 1.0 }
-        let clamped = max(0, min(next - minPower, power - minPower))
-        return Double(clamped) / Double(next - minPower)
     }
 
     var remaining: Int? {
@@ -113,7 +122,6 @@ struct GuardianTier: Equatable {
             level: cur.level,
             title: cur.title,
             power: power,
-            minPower: cur.minPower,
             nextPower: next?.minPower,
             nextTitle: next?.title
         )
@@ -155,18 +163,6 @@ struct GuardianPulseBucket: Identifiable, Equatable {
 
     var riskCount: UInt64 { trips + leaks }
     var totalCount: UInt64 { trips + leaks + telemetry + envOps }
-
-    var hoverSummary: String {
-        if totalCount == 0 {
-            return "\(title) · 平稳守护，无异常触发"
-        }
-        var parts: [String] = []
-        if trips > 0 { parts.append("断流 \(trips)") }
-        if leaks > 0 { parts.append("拦停 \(leaks) 次") }
-        if telemetry > 0 { parts.append("遥测 \(telemetry)") }
-        if envOps > 0 { parts.append("环境 \(envOps)") }
-        return "\(title) · " + parts.joined(separator: " · ")
-    }
 }
 
 // MARK: - Scoped Metrics & Day Groups
@@ -471,16 +467,6 @@ struct GuardianBoardSnapshot: Equatable {
         )
     }
 
-    private static func formatCount(_ v: UInt64) -> String {
-        countFormatter.string(from: NSNumber(value: v)) ?? "\(v)"
-    }
-
-    private static let countFormatter: NumberFormatter = {
-        let f = NumberFormatter()
-        f.numberStyle = .decimal
-        return f
-    }()
-
     private static func computeAchievements(
         events: [ShieldEventModel],
         monthMetrics: GuardianScopedMetrics,
@@ -524,9 +510,9 @@ struct GuardianBoardSnapshot: Equatable {
             title: "累计拦截",
             icon: "hand.raised.fill",
             unlocked: wallLv > 0,
-            statLine: leaks > 0 ? "累计 \(formatCount(leaks)) 次" : "0 / 10",
+            statLine: leaks > 0 ? "累计 \(GuardianCount.format(leaks)) 次" : "0 / 10",
             story: wallLv > 0
-                ? "近 30 天累计拦下 \(formatCount(leaks)) 次异常连接" + (wallMaxed ? "，已达最高阶。" : "，再拦 \(formatCount(nextGoal - leaks)) 次进阶。")
+                ? "近 30 天累计拦下 \(GuardianCount.format(leaks)) 次异常连接" + (wallMaxed ? "，已达最高阶。" : "，再拦 \(GuardianCount.format(nextGoal - leaks)) 次进阶。")
                 : "暂停保护期间累计拦下 10 次异常连接后解锁。",
             progress: wallProgress,
             accent: .terracotta
@@ -542,10 +528,10 @@ struct GuardianBoardSnapshot: Equatable {
             title: "单次连挡",
             icon: "flame.fill",
             unlocked: waveUnlocked,
-            statLine: peakCount > 0 ? "最高 \(formatCount(peakCount)) 次" : "0 / 15",
+            statLine: peakCount > 0 ? "最高 \(GuardianCount.format(peakCount)) 次" : "0 / 15",
             story: waveUnlocked
-                ? "\(peakTimeText) 单次断流期间连续拦下 \(formatCount(peakCount)) 次重连。"
-                : "单次断流期间连续拦下 15 次后解锁（当前最高 \(formatCount(peakCount)) 次）。",
+                ? "\(peakTimeText) 单次断流期间连续拦下 \(GuardianCount.format(peakCount)) 次重连。"
+                : "单次断流期间连续拦下 15 次后解锁（当前最高 \(GuardianCount.format(peakCount)) 次）。",
             progress: min(1.0, Double(peakCount) / 15.0),
             accent: .amber
         )
@@ -558,7 +544,7 @@ struct GuardianBoardSnapshot: Equatable {
             title: "离线护航",
             icon: "moon.stars.fill",
             unlocked: nightUnlocked,
-            statLine: nightUnlocked ? "护航 \(formatCount(nightCount)) 次" : "待触发",
+            statLine: nightUnlocked ? "护航 \(GuardianCount.format(nightCount)) 次" : "待触发",
             story: nightUnlocked
                 ? "休眠暂停 \(monthMetrics.wakeTrips) 次、代理中断断流 \(monthMetrics.offlineTrips) 次，全程防裸连。"
                 : "电脑休眠或代理中断自动锁闸后解锁。",

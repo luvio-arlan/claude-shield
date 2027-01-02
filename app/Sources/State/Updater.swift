@@ -9,14 +9,6 @@ import os
 extension AppReleaseConfig {
     static let githubRepo = "luvio-arlan/claude-shield"
 
-    static var currentArch: String {
-        #if arch(arm64)
-        return "arm64"
-        #else
-        return "x86_64"
-        #endif
-    }
-
     static func normalizedVersion(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let withoutV = trimmed.hasPrefix("v") || trimmed.hasPrefix("V") ? String(trimmed.dropFirst()) : trimmed

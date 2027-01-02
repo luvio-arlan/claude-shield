@@ -168,7 +168,7 @@ struct SpaceEditorSheet: View {
     }
 
     private var currentCityLabel: String {
-        draftTZ.value.split(separator: "/").last.map { $0.replacingOccurrences(of: "_", with: " ") } ?? draftTZ.value
+        TimeZone.cityLabel(for: draftTZ.value) ?? draftTZ.value
     }
 
     private var selectedColorLabel: String {

@@ -18,6 +18,11 @@ pub struct ChannelProbe {
 }
 
 impl ChannelProbe {
+    pub(crate) fn from_trace(trace: CfTrace, latency_ms: Option<u64>) -> Self {
+        let CfTrace { ip, colo, loc, tls, http, warp } = trace;
+        Self { ip, latency_ms, colo, loc, tls, http, warp, reachable: true }
+    }
+
     pub fn unreachable() -> Self {
         Self {
             ip: "无法连通".to_string(),
@@ -377,19 +382,7 @@ pub(crate) async fn probe_trace_channel_with_provenance(
             } else {
                 None
             };
-            return (
-                ChannelProbe {
-                    ip: trace.ip,
-                    latency_ms: rtt,
-                    colo: trace.colo,
-                    loc: trace.loc,
-                    tls: trace.tls,
-                    http: trace.http,
-                    warp: trace.warp,
-                    reachable: true,
-                },
-                cand_idx == 0,
-            );
+            return (ChannelProbe::from_trace(trace, rtt), cand_idx == 0);
         }
     }
 
@@ -526,19 +519,7 @@ pub(crate) async fn probe_trace_candidates_live(
             } else {
                 calibrate_live_get_rtt(client, trace_url, first_ms, tracker, CalibrateOpts { assume_warm, burst_samples, bootstrap_min: 2, deadline }).await;
             }
-            return (
-                ChannelProbe {
-                    ip: trace.ip,
-                    latency_ms: tracker.baseline_rtt(),
-                    colo: trace.colo,
-                    loc: trace.loc,
-                    tls: trace.tls,
-                    http: trace.http,
-                    warp: trace.warp,
-                    reachable: true,
-                },
-                cand_idx == 0,
-            );
+            return (ChannelProbe::from_trace(trace, tracker.baseline_rtt()), cand_idx == 0);
         }
     }
 
@@ -580,39 +561,24 @@ pub(crate) async fn sample_anthropic_api_live(
         API_LIVE_BOOTSTRAP_SAMPLES
     };
 
-    if tracker.is_empty() || (!already_warm && full_burst) {
-        // Empty baseline or explicit cold recalibration: collect clean warm samples on the H2 stream
+    let bootstrap = tracker.is_empty();
+    if bootstrap || full_burst {
         let mut samples = Vec::with_capacity(target_burst);
-        for idx in 0..target_burst {
-            if idx > 0 {
-                tokio::time::sleep(Duration::from_millis(API_SAMPLE_PACING_MS)).await;
-            }
-            if let Some((ms, status)) = sample_warm_head_ms(client, API_PROBE_URL).await {
+        // Only a previously calibrated, warm stream can treat its first HEAD as an RTT.
+        if !bootstrap && already_warm {
+            if let Some((first_ms, status)) = sample_warm_head_ms(client, API_PROBE_URL).await {
                 warm.status_code = Some(status);
-                samples.push(ms);
+                if first_ms >= RECONNECT_SUSPECT_FLOOR_MS && tracker.is_suspect_spike(first_ms) {
+                    // Server had closed idle H2 socket; treat as warmup and re-sample cleanly
+                    warm.cold_connect_ms = first_ms;
+                } else {
+                    samples.push(first_ms);
+                }
             } else {
-                break;
+                return (ApiLatencyMetrics::empty(), None);
             }
         }
-        if !samples.is_empty() {
-            tracker.record_bootstrap_samples(Instant::now(), &samples);
-        }
-    } else if full_burst {
-        // Explicit user recalibration on an already-warm stream: collect a fresh 4-sample burst
-        let mut samples = Vec::with_capacity(API_FULL_WARM_SAMPLES);
-        if let Some((first_ms, status)) = sample_warm_head_ms(client, API_PROBE_URL).await {
-            warm.status_code = Some(status);
-            if first_ms >= RECONNECT_SUSPECT_FLOOR_MS && tracker.is_suspect_spike(first_ms) {
-                // Server had closed idle H2 socket; treat as warmup and re-sample cleanly
-                warm.cold_connect_ms = first_ms;
-            } else {
-                samples.push(first_ms);
-            }
-        } else {
-            return (ApiLatencyMetrics::empty(), None);
-        }
-
-        while samples.len() < API_FULL_WARM_SAMPLES {
+        while samples.len() < target_burst {
             if !samples.is_empty() {
                 tokio::time::sleep(Duration::from_millis(API_SAMPLE_PACING_MS)).await;
             }

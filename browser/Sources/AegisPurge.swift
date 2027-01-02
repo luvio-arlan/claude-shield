@@ -3,10 +3,6 @@ import WebKit
 
 @MainActor
 enum AegisPurge {
-    static var hasPurgeArgument: Bool {
-        CommandLine.arguments.contains("--purge-store")
-    }
-
     static var requestedHeadlessUUID: UUID? {
         let args = CommandLine.arguments
         guard let idx = args.firstIndex(of: "--purge-store"), idx + 1 < args.count else {

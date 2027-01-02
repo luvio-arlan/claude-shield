@@ -274,11 +274,11 @@ struct DashboardGallerySection: View {
                 VStack(alignment: .leading, spacing: 10) {
                     let frac = min(1.0, Double(tier.power) / Double(max(1, edition.minPower)))
                     HStack {
-                        Text("近 30 天积分达 \(formatInt(edition.minPower)) 分解锁")
+                        Text("近 30 天积分达 \(GuardianCount.format(edition.minPower)) 分解锁")
                             .font(ShieldType.captionMedium)
                             .foregroundColor(mutedInk)
                         Spacer()
-                        Text("还差 \(formatInt(max(0, edition.minPower - tier.power))) 分")
+                        Text("还差 \(GuardianCount.format(max(0, edition.minPower - tier.power))) 分")
                             .font(ShieldType.captionSemibold)
                             .foregroundColor(finish.rimAccent)
                             .monospacedDigit()
@@ -300,7 +300,7 @@ struct DashboardGallerySection: View {
                 }
             }
 
-            Text("当前第 \(tier.level) 级 · \(tier.title) · 近 30 天积分 \(formatInt(tier.power))")
+            Text("当前第 \(tier.level) 级 · \(tier.title) · 近 30 天积分 \(GuardianCount.format(tier.power))")
                 .font(ShieldType.caption2Medium)
                 .foregroundColor(subtleInk)
                 .monospacedDigit()
@@ -432,16 +432,6 @@ struct DashboardGallerySection: View {
         .fixedSize()
     }
 
-    private func formatInt(_ v: Int) -> String {
-        Self.numFormatter.string(from: NSNumber(value: v)) ?? "\(v)"
-    }
-
-    private static let numFormatter: NumberFormatter = {
-        let f = NumberFormatter()
-        f.numberStyle = .decimal
-        return f
-    }()
-
     // MARK: - Three-Realm Gallery Shelf
 
     private var threeRealmGalleryShelf: some View {
@@ -463,7 +453,7 @@ struct DashboardGallerySection: View {
                     .foregroundColor(palette.subtleLabelColor)
                 Spacer()
                 if let rem = tier.remaining, let next = tier.nextTitle {
-                    Text("再得 \(formatInt(rem)) 分解锁「\(next)」")
+                    Text("再得 \(GuardianCount.format(rem)) 分解锁「\(next)」")
                         .font(ShieldType.captionRegular)
                         .foregroundColor(palette.subtleLabelColor)
                         .monospacedDigit()

@@ -367,6 +367,28 @@ pub(crate) mod suite {
     }
 
     #[tokio::test]
+    async fn both_tunnel_handshakes_forward_early_bytes_in_order() {
+        let (gate_port, rt, srv) = spawn_gate_for_test("early").await;
+        let cases: &[(&[u8], &[u8])] = &[
+            (b"CONNECT example.org:443 HTTP/1.1\r\nHost: example.org:443\r\n\r\nfirst",
+             b"HTTP/1.1 200 Connection Established\r\n\r\nfirst"),
+            (b"\x05\x01\x00\x05\x01\x00\x03\x0bexample.org\x01\xbbfirst",
+             b"\x05\x00\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00first"),
+        ];
+        for &(request, expected) in cases {
+            let mut client = TcpStream::connect(("127.0.0.1", gate_port)).await.unwrap();
+            client.write_all(request).await.unwrap();
+            let mut reply = vec![0; expected.len()];
+            tokio::time::timeout(Duration::from_secs(2), client.read_exact(&mut reply))
+                .await.expect("handshake or first payload timed out").unwrap();
+            assert_eq!(reply, expected);
+        }
+        assert_eq!(rt.status_brief().total_allowed, 2);
+        rt.trigger_shutdown();
+        srv.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn open_fails_closed_when_mode_persistence_fails() {
         let dir = crate::TestTempPath(std::env::temp_dir().join(format!(
             "claude-shield-gate-persist-err-{}",

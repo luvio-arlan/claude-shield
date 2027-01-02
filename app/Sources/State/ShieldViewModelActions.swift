@@ -454,10 +454,19 @@ extension ShieldViewModel {
 
     func runAutopilot() {
         guard !isUninstalling else { return }
+        updateProtectionStatus(runAutopilot: true)
+    }
+
+    func refreshProtectionStatus() {
+        updateProtectionStatus(runAutopilot: false)
+    }
+
+    private func updateProtectionStatus(runAutopilot: Bool) {
         ensureConfigWatchers()
+        if !runAutopilot { refreshSystemURLRouterStatus() }
         let rev = profileRevision, epoch = gateEpoch, pfRev = pfRevision
         Task.detached(priority: .utility) {
-            let report = RustCoreBridge.ensureProtection()
+            let report = runAutopilot ? RustCoreBridge.ensureProtection() : nil
             let batch = RustCoreBridge.fetchProtectionStatus()
             let gate = batch?.gate ?? RustCoreBridge.fetchGateDaemonStatus()
             let pf = batch?.pf ?? RustCoreBridge.fetchPfStatus()
@@ -470,6 +479,7 @@ extension ShieldViewModel {
                     if let aegis { self.applyAegisStatus(aegis) }
                     if let profiles, profiles != self.profileStore { self.profileStore = profiles }
                 }
+                guard runAutopilot else { return }
                 self.refreshSystemURLRouterStatus()
                 if let report, report.configured, report.gate_running, !report.actions.isEmpty, self.isUIVisible {
                     self.showToast(report.actions.joined(separator: " · "))
@@ -479,26 +489,6 @@ extension ShieldViewModel {
                    !self.isSystemAsleep, !self.spaceTransitionActive {
                     self.refresh(force: true, mode: .light, resetPool: false, userInitiated: false)
                 }
-            }
-        }
-    }
-
-    func refreshProtectionStatus() {
-        ensureConfigWatchers()
-        refreshSystemURLRouterStatus()
-        let rev = profileRevision, epoch = gateEpoch, pfRev = pfRevision
-        Task.detached(priority: .utility) {
-            let batch = RustCoreBridge.fetchProtectionStatus()
-            let gate = batch?.gate ?? RustCoreBridge.fetchGateDaemonStatus()
-            let pf = batch?.pf ?? RustCoreBridge.fetchPfStatus()
-            let aegis = batch?.aegis ?? RustCoreBridge.fetchAegisStatus()
-            let profiles = batch?.profiles ?? RustCoreBridge.fetchProfiles()
-            await MainActor.run {
-                self.applyGateReply(gate, startedAt: epoch)
-                if pfRev == self.pfRevision, !self.isTogglingPf, pf != self.pfStatus { self.pfStatus = pf }
-                guard rev == self.profileRevision, !self.isMutatingProfile else { return }
-                if let aegis { self.applyAegisStatus(aegis) }
-                if let profiles, profiles != self.profileStore { self.profileStore = profiles }
             }
         }
     }

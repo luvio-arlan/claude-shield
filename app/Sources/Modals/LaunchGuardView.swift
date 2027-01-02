@@ -40,10 +40,6 @@ struct LaunchGuardView: View {
         return ctx.isCritical ? palette.dangerRed : palette.warnAmber
     }
 
-    private func purityColor(_ score: Int) -> Color {
-        ShieldMetricsStyle.purityColor(score, safe: palette.safeGreen, warn: palette.warnAmber, danger: palette.dangerRed)
-    }
-
     var body: some View {
         ZStack(alignment: .top) {
             ShieldGlassSurfaceBackground(
@@ -378,7 +374,7 @@ struct LaunchGuardView: View {
     // MARK: Right Column — Purity Gauge & Honest Verification Signals
 
     private func puritySummaryCard(_ p: PurityReport) -> some View {
-        let pc = purityColor(p.purity_score)
+        let pc = palette.purityColor(p.purity_score)
         let meetsFloor = p.purity_score >= ctx.threshold
         let floorColor = meetsFloor ? palette.safeGreen : pc
         let riskFactors = p.factors

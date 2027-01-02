@@ -227,18 +227,28 @@ struct StatusBarHoverCardView: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 
-    private var apiMetricTile: some View {
-        let warm = model.apiWarmMs
-        let tint: Color = warm.map {
-            ShieldMetricsStyle.apiLatencyColor($0, jitter: model.apiJitterMs, safe: palette.safeGreen, warn: palette.warnAmber, danger: palette.dangerRed)
-        } ?? palette.subtleLabelColor
-
-        return VStack(alignment: .leading, spacing: 3.5) {
-            Text("Claude API 延迟")
+    private func metricTile(_ title: LocalizedStringKey, @ViewBuilder content: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: 3.5) {
+            Text(title)
                 .font(ShieldType.caption2Medium)
                 .foregroundColor(palette.subtleLabelColor)
                 .lineLimit(1)
+            content()
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(tileFill))
+        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(tileStroke, lineWidth: 0.65))
+    }
 
+    private var apiMetricTile: some View {
+        let warm = model.apiWarmMs
+        let tint: Color = warm.map {
+            palette.apiLatencyColor($0, jitter: model.apiJitterMs)
+        } ?? palette.subtleLabelColor
+
+        return metricTile("Claude API 延迟") {
             if let ms = warm {
                 HStack(alignment: .firstTextBaseline, spacing: 2.5) {
                     Text(verbatim: "\(ms)")
@@ -268,11 +278,6 @@ struct StatusBarHoverCardView: View {
                     .foregroundColor(palette.subtleLabelColor)
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(tileFill))
-        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(tileStroke, lineWidth: 0.65))
     }
 
     private var apiSubline: String {
@@ -283,14 +288,9 @@ struct StatusBarHoverCardView: View {
     }
 
     private var purityMetricTile: some View {
-        VStack(alignment: .leading, spacing: 3.5) {
-            Text("IP 纯净度")
-                .font(ShieldType.caption2Medium)
-                .foregroundColor(palette.subtleLabelColor)
-                .lineLimit(1)
-
+        metricTile("IP 纯净度") {
             if let score = model.purityScore, let grade = model.purityGrade {
-                let pc = ShieldMetricsStyle.purityColor(score, safe: palette.safeGreen, warn: palette.warnAmber, danger: palette.dangerRed)
+                let pc = palette.purityColor(score)
                 let pTone: ShieldTone = score >= LaunchGuardContext.safePurityThreshold ? .good : (score >= 60 ? .warn : .danger)
 
                 HStack(alignment: .center, spacing: 5) {
@@ -328,11 +328,6 @@ struct StatusBarHoverCardView: View {
                     .foregroundColor(palette.subtleLabelColor)
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(tileFill))
-        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(tileStroke, lineWidth: 0.65))
     }
 
     private func purityTierLabel(_ score: Int) -> String {

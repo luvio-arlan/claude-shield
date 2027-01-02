@@ -312,15 +312,17 @@ fn cmd_gate_control(cfg: &ShieldConfig, action: &str, reason: Option<&str>, json
                 );
             }
         }
-        Err(err) => {
-            if json_mode {
-                println!("{}", serde_json::json!({ "ok": false, "error": err }));
-            } else {
-                eprintln!("❌ {}", err);
-            }
-            std::process::exit(1);
-        }
+        Err(err) => exit_with_error(err, json_mode),
     }
+}
+
+fn exit_with_error(err: String, json_mode: bool) -> ! {
+    if json_mode {
+        println!("{}", serde_json::json!({ "ok": false, "error": err }));
+    } else {
+        eprintln!("❌ {}", err);
+    }
+    std::process::exit(1);
 }
 
 fn print_aegis_outcome(out: &AegisLaunchOutcome, json_mode: bool) {
@@ -434,61 +436,14 @@ fn cmd_aegis(cfg: &ShieldConfig, action: &str, args: &[String], json_mode: bool)
 }
 
 fn cmd_pf_guard(cfg: &ShieldConfig, action: &str, json_mode: bool) {
-    match action {
+    let result = match action {
         "generate" => {
             print!("{}", generate_anchor_rules(cfg));
+            return;
         }
-        "enable" => match enable_pf_guard(cfg) {
-            Ok(msg) => {
-                if json_mode {
-                    println!("{}", serde_json::json!({ "ok": true, "message": msg }));
-                } else {
-                    println!("✅ {}", msg);
-                }
-            }
-            Err(err) => {
-                if json_mode {
-                    println!("{}", serde_json::json!({ "ok": false, "error": err }));
-                } else {
-                    eprintln!("❌ {}", err);
-                }
-                std::process::exit(1);
-            }
-        },
-        "boot-reload" => match boot_reload_pf_guard(cfg) {
-            Ok(msg) => {
-                if json_mode {
-                    println!("{}", serde_json::json!({ "ok": true, "message": msg }));
-                } else {
-                    println!("✅ {}", msg);
-                }
-            }
-            Err(err) => {
-                if json_mode {
-                    println!("{}", serde_json::json!({ "ok": false, "error": err }));
-                } else {
-                    eprintln!("❌ {}", err);
-                }
-                std::process::exit(1);
-            }
-        },
-        "disable" | "reset" => match disable_pf_guard() {
-            Ok(msg) => {
-                if json_mode {
-                    println!("{}", serde_json::json!({ "ok": true, "message": msg }));
-                } else {
-                    println!("✅ {}", msg);
-                }
-            }
-            Err(err) => {
-                if json_mode {
-                    println!("{}", serde_json::json!({ "ok": false, "error": err }));
-                } else {
-                    eprintln!("❌ {}", err);
-                }
-                std::process::exit(1);
-            }
-        },
+        "enable" => enable_pf_guard(cfg),
+        "boot-reload" => boot_reload_pf_guard(cfg),
+        "disable" | "reset" => disable_pf_guard(),
         _ => {
             let status = pf_guard_status();
             if json_mode {
@@ -501,7 +456,14 @@ fn cmd_pf_guard(cfg: &ShieldConfig, action: &str, json_mode: bool) {
                     status.note
                 );
             }
+            return;
         }
+    };
+    let msg = result.unwrap_or_else(|err| exit_with_error(err, json_mode));
+    if json_mode {
+        println!("{}", serde_json::json!({ "ok": true, "message": msg }));
+    } else {
+        println!("✅ {}", msg);
     }
 }
 

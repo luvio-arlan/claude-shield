@@ -3,24 +3,24 @@ import SwiftUI
 
 // MARK: - Shared Metric Thresholds & Interaction Primitives
 
-enum ShieldMetricsStyle {
-    static func purityColor(_ score: Int, safe: Color, warn: Color, danger: Color) -> Color {
-        if score >= LaunchGuardContext.safePurityThreshold { return safe }
-        if score >= 60 { return warn }
-        return danger
+extension ShieldPalette {
+    func purityColor(_ score: Int) -> Color {
+        if score >= LaunchGuardContext.safePurityThreshold { return safeGreen }
+        if score >= 60 { return warnAmber }
+        return dangerRed
     }
 
-    static func latencyColor(_ ms: Int, safe: Color, warn: Color, danger: Color) -> Color {
-        if ms < 350 { return safe }
-        if ms < 700 { return warn }
-        return danger
+    func latencyColor(_ ms: Int) -> Color {
+        if ms < 350 { return safeGreen }
+        if ms < 700 { return warnAmber }
+        return dangerRed
     }
 
-    static func apiLatencyColor(_ ms: Int, jitter: Int?, safe: Color, warn: Color, danger: Color) -> Color {
+    func apiLatencyColor(_ ms: Int, jitter: Int?) -> Color {
         let j = jitter ?? 0
-        if ms >= 800 || j >= 150 { return danger }
-        if ms >= 450 || j >= 80 { return warn }
-        return safe
+        if ms >= 800 || j >= 150 { return dangerRed }
+        if ms >= 450 || j >= 80 { return warnAmber }
+        return safeGreen
     }
 }
 
@@ -524,7 +524,6 @@ enum ShieldBrandGraphics {
 
 struct PulsingOpacityView<Content: View>: View {
     let isActive: Bool
-    let duration: Double
     let minOpacity: Double
     let maxOpacity: Double
     @ViewBuilder let content: () -> Content
@@ -559,7 +558,6 @@ struct ShieldStatusBadge: View {
         ZStack {
             PulsingOpacityView(
                 isActive: isActive,
-                duration: 2.0,
                 minOpacity: isDark ? 0.08 : 0.05,
                 maxOpacity: isDark ? 0.22 : 0.14
             ) {

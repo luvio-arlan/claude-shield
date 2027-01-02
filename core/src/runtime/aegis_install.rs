@@ -12,7 +12,6 @@ use std::process::{Command, Stdio};
 pub const AEGIS_BUNDLE_ID: &str = "com.local.claude.shield.aegis";
 pub const AEGIS_APP_DIR_NAME: &str = "Aegis.app";
 const AEGIS_EXEC_REL: &str = "Contents/MacOS/Aegis";
-const LSREGISTER: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
 
 fn is_valid_bundle(path: &Path) -> bool {
     path.join(AEGIS_EXEC_REL).is_file() && path.join("Contents/Info.plist").is_file()
@@ -236,17 +235,6 @@ fn ditto(src: &Path, dst: &Path) -> bool {
         .unwrap_or(false)
 }
 
-fn lsregister(args: &[&str], path: &Path) {
-    if Path::new(LSREGISTER).exists() {
-        let _ = Command::new(LSREGISTER)
-            .args(args)
-            .arg(path)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-}
-
 fn install_into(src: &Path, dst: &Path, register: bool) -> Result<(), String> {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -278,7 +266,7 @@ fn install_into(src: &Path, dst: &Path, register: bool) -> Result<(), String> {
     let _ = fs::remove_dir_all(&stage);
     let _ = fs::remove_dir_all(&old);
     if register {
-        lsregister(&["-f"], dst);
+        crate::platform::lsregister("-f", dst);
     }
     Ok(())
 }
@@ -302,7 +290,7 @@ fn prune_duplicate_bundle(cfg: &ShieldConfig, dup: &Path, keep: &Path) -> bool {
         return false;
     }
     if is_real_home(cfg) {
-        lsregister(&["-u"], dup);
+        crate::platform::lsregister("-u", dup);
     }
     remove_path(dup)
 }
@@ -427,7 +415,7 @@ pub fn remove_aegis(cfg: &ShieldConfig) -> (Vec<String>, Vec<String>) {
     for app in installed_app_candidates(cfg) {
         if path_present(&app) {
             if is_real_home(cfg) {
-                lsregister(&["-u"], &app);
+                crate::platform::lsregister("-u", &app);
             }
             if remove_path(&app) {
                 removed_app = true;

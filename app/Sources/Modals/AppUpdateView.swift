@@ -26,7 +26,6 @@ final class AppUpdateOverlayState: ObservableObject {
 struct AppUpdateView: View {
     @ObservedObject var vm: ShieldViewModel
     @ObservedObject var progressState: UpdateProgressState
-    @ObservedObject var overlay = AppUpdateOverlayState.shared
     let palette: ShieldPalette
     let onDismiss: () -> Void
 

@@ -29,18 +29,6 @@ struct ShieldPopoverView: View {
     var cardShadow: Color { palette.cardShadow }
     var labelColor: Color { palette.labelColor }
 
-    func purityColor(_ score: Int) -> Color {
-        ShieldMetricsStyle.purityColor(score, safe: safeGreen, warn: warnAmber, danger: dangerRed)
-    }
-
-    func latencyColor(_ ms: Int) -> Color {
-        ShieldMetricsStyle.latencyColor(ms, safe: safeGreen, warn: warnAmber, danger: dangerRed)
-    }
-
-    func apiLatencyColor(_ ms: Int, jitter: Int?) -> Color {
-        ShieldMetricsStyle.apiLatencyColor(ms, jitter: jitter, safe: safeGreen, warn: warnAmber, danger: dangerRed)
-    }
-
     private func selectTab(_ tab: ShieldTab) {
         guard vm.selectedTab != tab else { return }
         withAnimation(reduceMotion ? nil : ShieldMotion.snappySpring) {
@@ -238,7 +226,7 @@ struct ShieldPopoverView: View {
                                 let jitterText = jitter.map { " ±\($0)" } ?? ""
                                 Text(verbatim: "· API \(apiMs)ms\(jitterText)")
                                     .font(ShieldType.captionSemibold)
-                                    .foregroundColor(apiLatencyColor(apiMs, jitter: jitter))
+                                    .foregroundColor(palette.apiLatencyColor(apiMs, jitter: jitter))
                                     .contentTransition(.numericText())
                                     .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: apiMs)
                                     .help("Claude API 日常延迟（已滤除偶发卡顿）± 网络抖动")
@@ -296,7 +284,7 @@ struct ShieldPopoverView: View {
                         }
                     }
                 } else if let p = vm.freshPurity {
-                    let pc = purityColor(p.purity_score)
+                    let pc = palette.purityColor(p.purity_score)
                     let pTone: ShieldTone = p.purity_score >= LaunchGuardContext.safePurityThreshold ? .good : (p.purity_score >= 60 ? .warn : .danger)
                     Button(action: {
                         selectTab(vm.selectedTab == .radar ? .purity : .radar)
@@ -553,7 +541,7 @@ struct ShieldPopoverView: View {
                     title: tab.rawValue,
                     icon: tab == .radar ? "shield.checkered" : "sparkle.magnifyingglass",
                     badge: tab == .purity ? (vm.isAuditing ? nil : vm.freshPurity.map { "\($0.purity_score)分" }) : nil,
-                    badgeColor: vm.isAuditing ? titaniumAccent : vm.freshPurity.map { purityColor($0.purity_score) }
+                    badgeColor: vm.isAuditing ? titaniumAccent : vm.freshPurity.map { palette.purityColor($0.purity_score) }
                 )
             },
             selection: vm.selectedTab,

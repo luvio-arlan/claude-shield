@@ -40,12 +40,8 @@ struct StatusBarContextMenuView: View {
 
     private var displayPurity: PurityReport? { vm.freshPurity }
 
-    private func purityTint(_ score: Int) -> Color {
-        ShieldMetricsStyle.purityColor(score, safe: palette.safeGreen, warn: palette.warnAmber, danger: palette.dangerRed)
-    }
-
     private func latencyTint(_ ms: Int) -> Color {
-        ShieldMetricsStyle.apiLatencyColor(ms, jitter: vm.snapshot.api_latency.jitter_ms, safe: palette.safeGreen, warn: palette.warnAmber, danger: palette.dangerRed)
+        palette.apiLatencyColor(ms, jitter: vm.snapshot.api_latency.jitter_ms)
     }
 
     private func runAfterClose(_ action: @escaping () -> Void) {
@@ -101,7 +97,7 @@ struct StatusBarContextMenuView: View {
                         icon: "sparkle.magnifyingglass",
                         title: "网络体检",
                         tint: palette.labelColor,
-                        badge: displayPurity.map { StatusBarMenuBadge(text: "\($0.purity_score)分 · \($0.grade)", color: purityTint($0.purity_score), showDot: false) },
+                        badge: displayPurity.map { StatusBarMenuBadge(text: "\($0.purity_score)分 · \($0.grade)", color: palette.purityColor($0.purity_score), showDot: false) },
                         palette: palette
                     ) {
                         runAfterClose {
@@ -228,7 +224,7 @@ struct StatusBarContextMenuView: View {
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 if let purity = displayPurity {
-                    metricPill("\(purity.grade) · \(purity.purity_score)", color: purityTint(purity.purity_score))
+                    metricPill("\(purity.grade) · \(purity.purity_score)", color: palette.purityColor(purity.purity_score))
                         .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: purity.purity_score)
                 } else if let ms = bestLatencyMs {
                     metricPill("\(ms)ms", color: latencyTint(ms))

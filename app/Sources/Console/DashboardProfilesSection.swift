@@ -5,8 +5,6 @@ import SwiftUI
 // Zero cramped grid truncation, zero duplicate exit forms, minimal copy.
 
 extension ShieldDashboardView {
-    var activeIdentity: IdentityProfileModel? { vm.profileStore?.activeProfile }
-
     var spacesSectionContent: some View {
         let profiles = vm.profileStore?.profiles ?? []
         let active = vm.profileStore?.activeProfile
