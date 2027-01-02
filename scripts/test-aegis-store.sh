@@ -164,20 +164,34 @@ struct AegisStrings {
         precondition(AegisSession.load(profileID: "primary") == [[visit]])
         let cleaned = try String(contentsOf: legacy, encoding: .utf8)
         precondition(!cleaned.contains("private") && !cleaned.contains("login"))
-        AegisSession.save([transient, [visit.absoluteString]], profileID: "work", sync: true)
-        precondition(AegisSession.load(profileID: "work") == [[visit]])
+        let excluded = transient.map { URL(string: $0)! }
+        let docs = visit.appendingPathComponent("docs")
+        AegisSession.save([excluded, [visit] + excluded + [docs], [], [docs]], profileID: "work")
+        AegisSession.save([excluded, [visit]], profileID: "other", sync: true)
+        // The synchronous write drains the queue. Inspect both files before load can sanitize them.
+        func savedWindows(_ profile: String) throws -> [[String]] {
+            let data = try Data(contentsOf: AegisSession.fileURL(for: profile))
+            let snapshot = try JSONDecoder().decode([String: [[String]]].self, from: data)
+            return snapshot["windows"]!
+        }
+        let workWindows = try savedWindows("work")
+        let otherWindows = try savedWindows("other")
+        precondition(workWindows == [[visit.absoluteString, docs.absoluteString], [docs.absoluteString]])
+        precondition(otherWindows == [[visit.absoluteString]])
+        let expectedSession = [[visit, docs], [docs]]
+        precondition(AegisSession.load(profileID: "work") == expectedSession)
         let workURL = AegisSession.fileURL(for: "work")
         let attrs = try fm.attributesOfItem(atPath: workURL.path)
         precondition((attrs[.posixPermissions] as? NSNumber)?.intValue == 0o600)
         precondition(AegisSession.load(profileID: "../work") == nil)
-        AegisSession.save([transient], profileID: "../work", sync: true)
-        precondition(AegisSession.load(profileID: "work") == [[visit]])
+        AegisSession.save([excluded], profileID: "../work", sync: true)
+        precondition(AegisSession.load(profileID: "work") == expectedSession)
 
         let linked = AegisSession.fileURL(for: "sibling").deletingLastPathComponent()
         try fm.createSymbolicLink(at: linked, withDestinationURL: workURL.deletingLastPathComponent())
         precondition(AegisSession.load(profileID: "sibling") == nil)
         AegisSession.save([], profileID: "sibling", sync: true)
-        precondition(AegisSession.load(profileID: "work") == [[visit]])
+        precondition(AegisSession.load(profileID: "work") == expectedSession)
         let alias = try path("alias")
         try fm.createSymbolicLink(at: alias, withDestinationURL: fresh)
         store.load(profileID: "alias")

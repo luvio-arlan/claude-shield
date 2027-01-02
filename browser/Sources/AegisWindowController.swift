@@ -101,9 +101,12 @@ enum AegisSession {
         AegisProfileFiles.file("session.json", profileID: profileID)
     }
 
-    private static func restorable(_ windows: [[String]]) -> [[URL]] {
+    private static func restorable<Entry>(_ windows: [[Entry]], url: (Entry) -> URL?) -> [[URL]] {
         windows.map { entries in
-            entries.compactMap { URL(string: $0) }.filter(AegisTab.canAutoSave)
+            entries.compactMap { entry -> URL? in
+                guard let candidate = url(entry), AegisTab.canAutoSave(candidate) else { return nil }
+                return candidate
+            }
         }.filter { !$0.isEmpty }
     }
 
@@ -128,7 +131,7 @@ enum AegisSession {
             } catch {
                 return nil
             }
-            let urls = restorable(snapshot.windows)
+            let urls = restorable(snapshot.windows) { URL(string: $0) }
             let safe = urls.map { $0.map(\.absoluteString) }
             if safe != snapshot.windows, let data = try? JSONEncoder().encode(Snapshot(windows: safe)) {
                 try? AegisProfileFiles.write(data, to: source)
@@ -137,11 +140,12 @@ enum AegisSession {
         }
     }
 
-    static func save(_ windows: [[String]], profileID: String, sync: Bool = false) {
+    static func save(_ windows: [[URL]], profileID: String, sync: Bool = false) {
         guard AegisProfileFiles.validID(profileID) else { return }
         let target = fileURL(for: profileID)
         let write = {
-            let snap = Snapshot(windows: restorable(windows).map { $0.map(\.absoluteString) })
+            let safe = restorable(windows) { $0 }
+            let snap = Snapshot(windows: safe.map { $0.map(\.absoluteString) })
             guard let data = try? JSONEncoder().encode(snap) else { return }
             try? AegisProfileFiles.write(data, to: target)
         }

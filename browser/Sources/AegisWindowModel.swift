@@ -210,12 +210,10 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
         return tab
     }
 
-    /// Add a lazily restored background tab (0 WebContent XPC until clicked).
-    @discardableResult
-    func openDeferredTab(url: URL) -> AegisTab {
-        let tab = AegisTab(url: url, host: self, deferred: true)
-        tabs.append(tab)
-        return tab
+    /// Publish the whole restored strip once. Background tabs stay lazy until selected.
+    func openDeferredTabs(_ urls: ArraySlice<URL>) {
+        guard !urls.isEmpty else { return }
+        tabs.append(contentsOf: urls.map { AegisTab(url: $0, host: self, deferred: true) })
     }
 
     private func ensureHibernationLoopIfNeeded() {
@@ -492,8 +490,9 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
         if addressState.text != next { addressState.text = next }
     }
 
-    var sessionURLs: [String] {
-        isPrivate ? [] : tabs.compactMap(\.sessionURL).filter(AegisTab.canAutoSave).map(\.absoluteString)
+    /// Snapshot on the main actor. AegisSession applies the URL policy on its write queue.
+    var sessionURLs: [URL] {
+        isPrivate ? [] : tabs.compactMap(\.sessionURL)
     }
 
     func dismissFind() {

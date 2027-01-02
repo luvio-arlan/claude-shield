@@ -137,15 +137,9 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
            first.model.tabs.count == 1,
            first.model.tabs[0].isStartPage,
            first.model.tabs[0].sessionURL == nil,
-           let firstWindowURLs = restored.first {
-            for (idx, url) in firstWindowURLs.enumerated() {
-                if idx == 0 {
-                    first.model.tabs[0].load(url)
-                } else {
-                    // Lazy restore: unselected tabs stay zero-XPC placeholders until clicked.
-                    first.model.openDeferredTab(url: url)
-                }
-            }
+           let firstWindowURLs = restored.first, let selectedURL = firstWindowURLs.first {
+            first.model.tabs[0].load(selectedURL, userInitiated: false)
+            first.model.openDeferredTabs(firstWindowURLs.dropFirst())
             restored.dropFirst().forEach { openWindow(urls: $0, deferBackgroundTabs: true) }
         } else {
             restored.forEach { openWindow(urls: $0, deferBackgroundTabs: true) }
