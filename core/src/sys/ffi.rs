@@ -96,6 +96,18 @@ async fn handle_telemetry_job(
     });
 }
 
+fn finish_gate(
+    cfg: ShieldConfig, gate: crate::GateJson, observed_ms: u64, lease_epoch: u64,
+    reply: mpsc::SyncSender<Option<String>>,
+) {
+    // Swift can enqueue LaunchDesktop as soon as it sees this reply. Finish
+    // the lease write or revocation on the same worker before waking Swift.
+    tokio::task::spawn_blocking(move || {
+        sync_verified_exit_lease_from_gate_at(&cfg, &gate, observed_ms, Some(lease_epoch));
+        let _ = reply.send(serde_json::to_string(&gate).ok());
+    });
+}
+
 struct DesktopRequest {
     verified_ip: String,
     profile_id: String,
@@ -197,10 +209,7 @@ impl FfiEngine {
                                 let lease_epoch = current_lease_epoch();
                                 if reset_pool { pool.reset(&cfg); }
                                 let gate = verify_gate(&cfg).await;
-                                let _ = reply.send(serde_json::to_string(&gate).ok());
-                                tokio::task::spawn_blocking(move || {
-                                    sync_verified_exit_lease_from_gate_at(&cfg, &gate, observed_ms, Some(lease_epoch));
-                                });
+                                finish_gate(cfg, gate, observed_ms, lease_epoch, reply);
                             }
                             EngineJob::LaunchDesktop { request, reply } => {
                                 handle_launch_desktop_job(&mut pool, request, reply).await;
@@ -748,50 +757,5 @@ pub unsafe extern "C" fn claude_shield_free_string(ptr: *mut c_char) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::ffi::CStr;
-
-    #[test]
-    fn ffi_launch_needs_the_verified_identity() {
-        let ip = c"192.0.2.1";
-        let profile = c"primary";
-        for (ip, id) in [(ip.as_ptr(), ptr::null()), (ptr::null(), profile.as_ptr())] {
-            let raw = unsafe { claude_shield_launch_desktop_json(ip, id, 0) };
-            assert!(!raw.is_null());
-            let out: LaunchDesktopOutcome = serde_json::from_slice(unsafe { CStr::from_ptr(raw) }.to_bytes()).unwrap();
-            unsafe { claude_shield_free_string(raw) };
-            assert!(!out.ok && out.pid.is_none());
-        }
-    }
-
-    #[test]
-    fn ffi_defenses_roundtrip_returns_valid_json_and_frees_cleanly() {
-        let raw = claude_shield_defenses_json();
-        assert!(!raw.is_null());
-        let json = unsafe { CStr::from_ptr(raw) }.to_str().expect("valid utf8").to_string();
-        unsafe { claude_shield_free_string(raw) };
-        let parsed: serde_json::Value = serde_json::from_str(&json).expect("valid json");
-        assert!(parsed.get("oauth_locked").is_some());
-        assert!(parsed.get("desktop_proxy_bound").is_some());
-        assert!(parsed.get("desktop_bypass_locked").is_some());
-        assert!(parsed.get("active_cli_pids").is_some());
-    }
-
-    #[test]
-    fn ffi_helpers_preserve_empty_strings_for_clearing_and_contain_panics() {
-        let empty = CString::new("").expect("empty");
-        let spaces = CString::new("  ").expect("spaces");
-        let val = CString::new(" US-01 ").expect("val");
-        unsafe {
-            assert_eq!(c_str_opt(ptr::null()), None);
-            assert_eq!(c_str_opt(empty.as_ptr()), None);
-            assert_eq!(c_str_opt_allow_empty(ptr::null()), None);
-            assert_eq!(c_str_opt_allow_empty(empty.as_ptr()), Some(""));
-            assert_eq!(c_str_opt_allow_empty(spaces.as_ptr()), Some(""));
-            assert_eq!(c_str_opt_allow_empty(val.as_ptr()), Some("US-01"));
-        }
-        assert!(ffi_catch_ptr(|| panic!("boom")).is_null());
-        assert!(!ffi_catch_bool(|| panic!("boom")));
-    }
-}
+#[path = "ffi_tests.rs"]
+mod tests;
