@@ -12,6 +12,7 @@
 //!   forwarded; responses are capped at 4 MiB.
 
 use crate::config::ShieldConfig;
+use crate::json_object::JsonObject;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -555,25 +556,6 @@ pub struct MihomoControlState {
     pub selections: BTreeMap<String, String>,
     pub peer_pid: Option<u32>,
     pub direct_claude_connection: bool,
-}
-
-// Derived serde structs also accept positional arrays. A controller snapshot must
-// use named fields, including on individual connections and their metadata.
-struct JsonObject<T>(T);
-impl<'de, T: Deserialize<'de>> Deserialize<'de> for JsonObject<T> {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct ObjectVisitor<T>(std::marker::PhantomData<T>);
-        impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for ObjectVisitor<T> {
-            type Value = JsonObject<T>;
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("a JSON object")
-            }
-            fn visit_map<M: serde::de::MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
-                T::deserialize(serde::de::value::MapAccessDeserializer::new(map)).map(JsonObject)
-            }
-        }
-        d.deserialize_map(ObjectVisitor(std::marker::PhantomData))
-    }
 }
 
 #[derive(Deserialize)]

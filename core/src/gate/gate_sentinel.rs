@@ -492,14 +492,19 @@ pub async fn fence_claude_pre_connect(
         _ = cut.changed() => return false,
         guard = rt.pre_connect_lock().lock() => guard,
     };
+    // Let other ready connections register their arrival before starting a new
+    // probe. No timer, and queued followers never yield while handing off a hit.
+    let shareable = last.is_some_and(|(seq, start)| seq == open_seq && start >= arrived);
+    if !shareable {
+        tokio::task::yield_now().await;
+    }
     let (mode, port, _) = rt.fast_control();
     if rt.current_mode_seq() != open_seq || !mode.is_open() || port != upstream_port {
         return false;
     }
     // Only share a probe that STARTED after this request arrived. A silent node
     // switch need not change the listener, interface, or any existing socket.
-    if last.is_some_and(|(seq, start)| seq == open_seq && start >= arrived)
-        && !rt.anomaly().needs_pre_connect_fence() {
+    if shareable && !rt.anomaly().needs_pre_connect_fence() {
         return true;
     }
     let started = Instant::now();

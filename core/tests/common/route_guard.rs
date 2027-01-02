@@ -99,6 +99,42 @@ async fn route_guard_short_safe_interval_does_not_reopen_after_direct() {
 }
 
 #[tokio::test]
+async fn simultaneous_connections_share_only_a_probe_that_started_after_they_arrived() {
+    use claude_shield_core::gate_sentinel::fence_claude_pre_connect;
+    let (port, stop, proxy) = spawn_mock_proxy(0, Arc::new(Mutex::new(EXPECTED_IP.into()))).await;
+    let (cfg, _home) = temp_cfg("burst", port, 17897);
+    let rt = GateRuntime::new_for_config(&cfg);
+    let snapshots = Arc::new(AtomicU64::new(0));
+    let in_progress = Arc::new(tokio::sync::Notify::new());
+    let (counter, signal) = (Arc::clone(&snapshots), Arc::clone(&in_progress));
+    rt.set_verifier(Arc::new(GateVerifierConfig {
+        home_dir: cfg.home_dir.clone(),
+        trace_url_override: Some("http://probe.invalid/cdn-cgi/trace".into()),
+        mihomo_override: None,
+        utun_override: Some(Arc::new(move || {
+            if counter.fetch_add(1, Ordering::SeqCst) == 2 {
+                signal.notify_one();
+            }
+            BTreeMap::new()
+        })),
+    }));
+    rt.set_mode(claude_shield_core::gate_policy::GateMode::Open, None);
+    let connect = || fence_claude_pre_connect(&rt, port);
+    // Each complete verification snapshots the route before and after the live traces.
+    assert_eq!(tokio::join!(connect(), connect(), connect()), (true, true, true));
+    assert_eq!(snapshots.load(Ordering::SeqCst), 2, "one verification for a ready burst");
+
+    let late = async {
+        tokio::time::timeout(Duration::from_secs(2), in_progress.notified()).await.unwrap();
+        connect().await
+    };
+    assert_eq!(tokio::join!(connect(), late), (true, true));
+    assert_eq!(snapshots.load(Ordering::SeqCst), 6, "late arrivals need fresh evidence");
+    drop(stop);
+    proxy.abort();
+}
+
+#[tokio::test]
 async fn fresh_open_cannot_authorize_a_silent_switch_without_eof() {
     let ip = Arc::new(Mutex::new(EXPECTED_IP.into()));
     let (port, stop, proxy) = spawn_mock_proxy(0, Arc::clone(&ip)).await;

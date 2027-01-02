@@ -125,7 +125,7 @@ pub fn trip_detail(reason: Option<&str>) -> Option<&'static str> {
         "offline" | "upstream_down" | "tun_lost" => Some("offline"),
         // `exit_verifying`: trip-first hold while a just-changed route is re-verified (~1 RTT). Not an
         // incident by itself; if the probe confirms drift, the escalation below logs the real trip.
-        "profile_switch" | "node_switch" | "space_switch" | "space_probe" | "space_purify" | "shutdown" | "uninstall" | "manual_pause"
+        "paused" | "profile_switch" | "node_switch" | "space_switch" | "space_probe" | "space_purify" | "shutdown" | "uninstall" | "manual_pause"
         | "exit_verifying" => None,
         _ => Some("unknown_exit"),
     }
@@ -581,6 +581,13 @@ mod tests {
             assert_eq!(trip_detail(Some(reason)), Some(reason));
             assert_eq!(decode_cause(encode_cause(reason)), reason);
         }
+        for raw in ["api_drift", "ip_drift", "drift"] {
+            assert_eq!(crate::gate_audit::normalize_trip_reason(Some(raw)), "drift");
+            assert_eq!(trip_detail(Some(raw)), Some("drift"));
+            assert_eq!(leak_cause(Some(raw)), "drift");
+        }
+        assert_eq!(crate::gate_audit::normalize_trip_reason(Some("paused")), "paused");
+        assert_eq!(trip_detail(Some("paused")), None);
     }
 
     #[test]

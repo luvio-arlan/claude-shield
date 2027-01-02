@@ -210,6 +210,26 @@ fn usage_lines_parse_output_and_cache_tokens() {
 }
 
 #[test]
+fn usage_only_counts_unambiguous_assistant_metadata() {
+    let parse = |message: &str| {
+        parse_usage_line(format!(
+            r#"{{"type":"assistant","timestamp":"2026-12-04T14:50:01.082Z","message":{message}}}"#
+        ).as_bytes())
+    };
+    let entry = r#"{"content":[{"text":"private","output_tokens":500}],"id":"m\u0031","usage":{"output_tokens":7,"cache_read_input_tokens":"invalid","cache_creation_input_tokens":3}}"#;
+    assert_eq!(parse(entry), Some(("m1".into(), 1_796_395_801, 7, 3)));
+    assert_eq!(parse(r#"{"id":"m","usage":{"output_tokens":1,"cache_read_input_tokens":18446744073709551615,"cache_creation_input_tokens":20}}"#).unwrap().3, u64::MAX);
+    for message in [
+        r#"["m",{"output_tokens":7}]"#,
+        r#"{"id":"m","content":{"output_tokens":9},"usage":[7,0,0]}"#,
+        r#"{"id":"m","usage":{"output_tokens":-1}}"#,
+        r#"{"id":"m","usage":{"output_tokens":9,"output_tokens":1}}"#,
+    ] {
+        assert_eq!(parse(message), None);
+    }
+}
+
+#[test]
 fn hourly_scan_is_incremental_deduplicated_and_windowed() {
     let root = crate::TestTempPath(std::env::temp_dir().join(format!("cs-usage-{}-{}", std::process::id(), crate::shield_events::now_ts())));
     let proj = root.join("-Users-x-proj");

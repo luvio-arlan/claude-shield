@@ -626,7 +626,7 @@ fn hourly_usage_stats(root: &Path) -> Option<HourlyUsageStats> {
     st.value
 }
 
-fn recent_transcripts(root: &Path, cutoff: SystemTime) -> Vec<(PathBuf, u64)> {
+fn recent_transcripts(root: &Path, cutoff: SystemTime) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut stack = vec![(root.to_path_buf(), 0u8)];
     while let Some((dir, depth)) = stack.pop() {
@@ -646,7 +646,7 @@ fn recent_transcripts(root: &Path, cutoff: SystemTime) -> Vec<(PathBuf, u64)> {
             {
                 let Ok(meta) = entry.metadata() else { continue };
                 if meta.modified().map(|m| m >= cutoff).unwrap_or(false) {
-                    out.push((path, meta.len()));
+                    out.push(path);
                 }
             }
         }
@@ -661,16 +661,16 @@ fn scan_projects(st: &mut BurstState, root: &Path, now: i64) -> Option<HourlyUsa
         .unwrap_or(SystemTime::UNIX_EPOCH);
     let files = recent_transcripts(root, cutoff);
     let mut budget = MAX_READ_PER_PASS;
-    for (path, hint_len) in &files {
-        let Ok(mut f) = fs::File::open(path) else { continue };
-        // Query live handle size so Windows NTFS open-file writes are visible immediately.
-        let len = f.metadata().map(|m| m.len()).unwrap_or(*hint_len);
+    for path in &files {
+        if budget == 0 { break; }
+        // Re-check the opened file: a directory entry can change after enumeration.
+        let Ok((mut f, len)) = crate::fs_atomic::open_regular_file(path) else { continue };
         let fresh_read = !matches!(st.cursors.get(path), Some(&off) if off <= len);
         let start = match st.cursors.get(path) {
             Some(&off) if off <= len => off,
             _ => len.saturating_sub(FIRST_READ_TAIL_BYTES),
         };
-        if start >= len || budget == 0 {
+        if start >= len {
             continue;
         }
         let want = (len - start).min(budget);
@@ -722,7 +722,7 @@ fn scan_projects(st: &mut BurstState, root: &Path, now: i64) -> Option<HourlyUsa
         }
     }
     st.messages.retain(|_, (ts, _, _)| *ts <= now + 60 && now - *ts <= BURST_WINDOW_SECS);
-    let live: std::collections::HashSet<&PathBuf> = files.iter().map(|(p, _)| p).collect();
+    let live: std::collections::HashSet<&PathBuf> = files.iter().collect();
     st.cursors.retain(|p, _| live.contains(p));
     let mut output_tokens = 0u64;
     let mut cache_tokens = 0u64;
@@ -739,22 +739,40 @@ fn scan_projects(st: &mut BurstState, root: &Path, now: i64) -> Option<HourlyUsa
 
 /// `(message id, unix ts, output tokens, cache tokens)` of an assistant transcript line.
 pub fn parse_usage_line(line: &[u8]) -> Option<(String, i64, u64, u64)> {
-    const NEEDLE: &[u8] = b"\"output_tokens\"";
-    if line.len() < NEEDLE.len() || !line.windows(NEEDLE.len()).any(|w| w == NEEDLE) {
-        return None;
+    use crate::json_object::JsonObject;
+    use std::borrow::Cow;
+    // Skip message content, tool arguments and results without building a JSON tree.
+    #[derive(Deserialize)]
+    struct Entry<'a> {
+        #[serde(borrow, rename = "type")]
+        kind: Cow<'a, str>,
+        #[serde(borrow)]
+        timestamp: Cow<'a, str>,
+        message: JsonObject<Message>,
     }
-    let v: serde_json::Value = serde_json::from_slice(line).ok()?;
-    if v.get("type").and_then(|t| t.as_str()) != Some("assistant") {
-        return None;
+    #[derive(Deserialize)]
+    struct Message {
+        id: String,
+        usage: JsonObject<Usage>,
     }
-    let msg = v.get("message")?;
-    let id = msg.get("id").and_then(|x| x.as_str())?.to_string();
-    let usage = msg.get("usage")?;
-    let tokens = usage.get("output_tokens").and_then(|x| x.as_u64())?;
-    let cache_read = usage.get("cache_read_input_tokens").and_then(|x| x.as_u64()).unwrap_or(0);
-    let cache_create = usage.get("cache_creation_input_tokens").and_then(|x| x.as_u64()).unwrap_or(0);
-    let ts = v.get("timestamp")?.as_str()?.parse::<jiff::Timestamp>().ok()?.as_second();
-    Some((id, ts, tokens, cache_read.saturating_add(cache_create)))
+    #[derive(Deserialize)]
+    struct Usage {
+        output_tokens: u64,
+        // Older logs can omit these optional counters or contain non-numeric values.
+        #[serde(default)]
+        cache_read_input_tokens: serde_json::Value,
+        #[serde(default)]
+        cache_creation_input_tokens: serde_json::Value,
+    }
+    let text = std::str::from_utf8(line).ok()?;
+    if !text.contains("\"output_tokens\"") { return None; }
+    let JsonObject(entry): JsonObject<Entry<'_>> = serde_json::from_str(text).ok()?;
+    if entry.kind != "assistant" { return None; }
+    let ts = entry.timestamp.parse::<jiff::Timestamp>().ok()?.as_second();
+    let Message { id, usage: JsonObject(usage) } = entry.message.0;
+    let read = usage.cache_read_input_tokens.as_u64().unwrap_or(0);
+    let created = usage.cache_creation_input_tokens.as_u64().unwrap_or(0);
+    Some((id, ts, usage.output_tokens, read.saturating_add(created)))
 }
 
 #[cfg(test)]

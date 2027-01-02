@@ -81,20 +81,8 @@ pub struct GateForensicRecord {
 
 /// Normalize raw trip reasons onto the canonical forensic reason vocabulary (idempotent).
 pub fn normalize_trip_reason(raw: Option<&str>) -> &'static str {
-    match raw.unwrap_or("") {
-        "drift" | "ip_drift" | "region_banned" | "transit_hop"
-        | "tun_region_leak" | "aegis_exit_check" => "drift",
-        "direct_mode" => "direct_mode",
-        "upstream_wave_drop" => "upstream_wave_drop",
-        "route_changed" => "route_changed",
-        "backend_restart" => "backend_restart",
-        "utun_changed" | "network_changed" => "utun_changed",
-        "offline" | "upstream_down" | "tun_lost" => "offline",
-        "wake" | "system_sleep" => "wake",
-        "paused" | "manual_pause" | "profile_switch" | "node_switch" | "space_switch" | "space_probe"
-        | "space_purify" | "exit_verifying" | "shutdown" | "uninstall" => "paused",
-        _ => "unknown_exit",
-    }
+    // The timeline and the forensic log must agree. Keep raw_reason separately.
+    crate::shield_events::leak_cause(raw)
 }
 
 fn now_ts() -> i64 {
