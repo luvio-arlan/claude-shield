@@ -6,7 +6,7 @@ use crate::probe::{
     split_primary_edge_probe, warmup_anthropic_api, ApiLatencyMetrics, ApiWarmupState,
     ChannelProbe, LiveTraceBudget, NetworkProbeResult,
 };
-use crate::service_route::{confirm_system_web, probe_api_exit, probe_proxy_canary};
+use crate::service_route::{probe_proxy_canary, ServiceCheck};
 use reqwest::Client;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
@@ -168,6 +168,7 @@ impl ProbePool {
 
     async fn measure_routes(&mut self, cfg: &ShieldConfig, reset_pool: bool, full_burst: bool, skip_api: bool) -> NetworkProbeResult {
         self.ensure_clients(cfg, reset_pool, full_burst);
+        let check = ServiceCheck::new(cfg.proxy_port);
         let had_proxy_history = self.last_cf_used.is_some();
         let had_tun_history = self.last_tun_used.is_some();
         let now = Instant::now();
@@ -271,10 +272,9 @@ impl ProbePool {
         // tunnel-bound confirmation can stand in for the service-facing route.
         let claude_edge = split_primary_edge_probe(&proxy, matched_edge);
         let target = claude_edge.reachable.then_some(claude_edge.ip.as_str());
-        let has_tun = !crate::gate_net_watch::snapshot_utun_ipv4().is_empty();
-        let system_canary = if crate::probe::should_confirm_split_egress_claude_on_route(&tun, target, has_tun) {
+        let system_canary = if crate::probe::should_confirm_split_egress_claude_on_route(&tun, target, check.has_tunnel()) {
             let raw = tun;
-            tun = confirm_system_web(cfg.proxy_port).await;
+            tun = check.confirm_system_web().await;
             Some(raw)
         } else { None };
 
@@ -307,7 +307,7 @@ impl ProbePool {
 
         // Skip only the optional latency burst, never the independent API route check.
         let api_edge = if is_safe_to_probe_anthropic_api(cfg, &claude_edge, &tun) {
-            Some(probe_api_exit(cfg.proxy_port, &cfg.expected_ip).await)
+            Some(check.probe_api_exit(&cfg.expected_ip).await)
         } else { None };
         let api_latency = if api_edge.as_ref().is_some_and(|api| api.verified_for(&cfg.expected_ip)) {
             let api_identity = format!("{}|{}", claude_edge.ip, cfg.proxy_port);
@@ -428,7 +428,7 @@ impl ProbePool {
         }
         self.ensure_clients(cfg, reset_pool, false);
         match (self.proxy_client.as_ref(), self.direct_v4.as_ref()) {
-            (Some(pc), Some(dc)) => gate_probe_with_clients(pc, dc, cfg.proxy_port).await,
+            (Some(pc), Some(dc)) => gate_probe_with_clients(pc, dc, &ServiceCheck::new(cfg.proxy_port)).await,
             _ => {
                 let err = ChannelProbe::unreachable();
                 (err.clone(), err.clone(), err)

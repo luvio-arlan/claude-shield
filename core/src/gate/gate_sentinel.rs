@@ -329,13 +329,14 @@ impl SentinelProbePool {
             }
             Err(SentinelVerdict::Trip { reason: "offline", observed_ip: Some("unreachable".into()) })
         };
+        let check = crate::service_route::ServiceCheck::new(upstream_port);
         let system = async {
             if override_url.is_some() { return Ok(()); }
             for _ in 0..2 {
                 let Some(direct) = self.direct_client() else { continue };
                 let deadline = Instant::now() + TRANSIT_PROBE_TIMEOUT;
                 let Some((ip, loc, _)) = fetch_direct_system_trace(
-                    direct, upstream_port, expected_ip, has_active_tun, deadline,
+                    direct, &check, expected_ip, has_active_tun, deadline,
                 ).await else { continue };
                 if !loc.as_deref().is_some_and(is_region_supported) {
                     return Err(SentinelVerdict::Trip { reason: "tun_region_leak", observed_ip: Some(ip) });
@@ -351,7 +352,7 @@ impl SentinelProbePool {
             Ok((trace, ())) => trace,
             Err(trip) => return trip,
         };
-        if let Err(api) = crate::service_route::verify_api(upstream_port, expected_ip, override_url).await {
+        if let Err(api) = check.verify_api(expected_ip, override_url).await {
             return SentinelVerdict::Trip { reason: api.reason, observed_ip: api.observed_ip };
         }
         SentinelVerdict::Ok {
@@ -455,11 +456,12 @@ pub(crate) fn is_split_egress_transit_eligible(loc: Option<&str>, has_active_tun
 
 pub(crate) async fn fetch_direct_system_trace(
     direct_client: &Client,
-    upstream: u16,
+    check: &crate::service_route::ServiceCheck,
     expected_ip: &str,
     has_active_tun: bool,
     deadline: Instant,
 ) -> Option<(String, Option<String>, Option<String>)> {
+    if has_active_tun != check.has_tunnel() { return None; }
     let stage1 = fetch_trace(
         direct_client,
         None,
@@ -470,7 +472,7 @@ pub(crate) async fn fetch_direct_system_trace(
     if !expected_ip.is_empty()
         && is_split_egress_transit_eligible(stage1.1.as_deref(), has_active_tun)
     {
-        let web = crate::service_route::confirm_system_web(upstream).await;
+        let web = check.confirm_system_web().await;
         return web.reachable.then_some((web.ip, web.loc, web.colo));
     }
     Some(stage1)

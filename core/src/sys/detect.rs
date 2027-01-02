@@ -213,6 +213,7 @@ pub async fn detect_environment(cfg: &ShieldConfig, preferred_port: Option<u16>)
         (build_proxy_client(&probe_cfg, 5).ok(), build_system_v4_client(&probe_cfg, 5).ok())
     };
 
+    let check = crate::service_route::ServiceCheck::new(chosen_port);
     let (proxy_probe, mut tun_probe) = tokio::join!(
         async {
             match proxy_client.as_ref() {
@@ -227,19 +228,18 @@ pub async fn detect_environment(cfg: &ShieldConfig, preferred_port: Option<u16>)
             }
         }
     );
-    let has_tun = !crate::gate_net_watch::snapshot_utun_ipv4().is_empty();
     let system_canary = if crate::probe::should_confirm_split_egress_claude_on_route(
         &tun_probe,
         proxy_probe.reachable.then_some(proxy_probe.ip.as_str()),
-        has_tun,
+        check.has_tunnel(),
     ) {
         let raw = tun_probe;
-        tun_probe = crate::service_route::confirm_system_web(chosen_port).await;
+        tun_probe = check.confirm_system_web().await;
         Some(raw)
     } else { None };
 
     let api_edge = if crate::probe_pool::is_safe_to_probe_anthropic_api(&probe_cfg, &proxy_probe, &tun_probe) {
-        Some(crate::service_route::probe_api_exit(chosen_port, &probe_cfg.expected_ip).await)
+        Some(check.probe_api_exit(&probe_cfg.expected_ip).await)
     } else { None };
     let exit_ip = detected_exit(&proxy_probe).to_owned();
     let tun_ip = detected_exit(&tun_probe).to_owned();

@@ -60,15 +60,6 @@ pub(crate) async fn probe_proxy_canary(port: u16) -> Option<ChannelProbe> {
     Some(fresh_service_trace(port, crate::gate_sentinel::DIRECT_SAFE_TRACE_URL).await)
 }
 
-/// Called only after the primary web and effective system paths are verified.
-pub(crate) async fn probe_api_exit(port: u16, expected: &str) -> ChannelProbe {
-    let primary = fresh_service_trace(port, API_TRACE);
-    if port == 0 || crate::gate_net_watch::snapshot_utun_ipv4().is_empty() {
-        return primary.await;
-    }
-    paired_api(primary, confirm_system_service(port, API_TRACE), expected).await
-}
-
 // A positive mismatch is conclusive in either direction. A timeout is not:
 // the other path can still supply the specific drift evidence for the audit.
 async fn paired_api(
@@ -88,31 +79,6 @@ async fn paired_api(
 // Preserve a confirmed mismatch even when the other path timed out.
 fn api_verdict(proxy: ChannelProbe, system: ChannelProbe, expected: &str) -> ChannelProbe {
     if system.reachable && system.ip != expected || proxy.verified_for(expected) { system } else { proxy }
-}
-
-/// A system IP-only canary may represent transit. Confirm on an explicitly bound
-/// tunnel, not just a no-proxy socket while some unrelated utun happens to exist.
-pub(crate) async fn confirm_system_web(upstream: u16) -> ChannelProbe {
-    confirm_system_service(upstream, WEB_TRACE).await
-}
-
-async fn confirm_system_service(upstream: u16, url: &str) -> ChannelProbe {
-    let before = crate::gate_net_watch::snapshot_utun_ipv4();
-    if before.is_empty() { return ChannelProbe::unreachable(); }
-    let web = if upstream == 0 {
-        fresh_service_trace(0, url).await
-    } else {
-        #[cfg(target_os = "macos")]
-        let confirmation = tokio::time::timeout(SERVICE_TIMEOUT,
-            crate::vpn::confirm_default_service(&before, url, SERVICE_TIMEOUT)).await.ok().flatten();
-        #[cfg(not(target_os = "macos"))]
-        let confirmation = None;
-        confirmation.unwrap_or_else(ChannelProbe::unreachable)
-    };
-    if before != crate::gate_net_watch::snapshot_utun_ipv4() {
-        return ChannelProbe::unreachable();
-    }
-    web
 }
 
 #[derive(Debug)]
@@ -138,14 +104,106 @@ pub(crate) fn check_api(api: &ChannelProbe, expected: &str) -> Result<(), ApiFai
     Ok(())
 }
 
-/// The daemon uses the same fresh-transport API check for connect, heartbeat
-/// and restore. A local test endpoint substitutes both URLs, not the verdict.
-pub(crate) async fn verify_api(port: u16, expected: &str, override_url: Option<&str>) -> Result<(), ApiFailure> {
-    let api = match override_url {
-        Some(url) => fresh_service_trace(port, url).await,
-        None => probe_api_exit(port, expected).await,
-    };
-    check_api(&api, expected)
+/// Scoped to a single verification. Only the resolver transport can be shared.
+/// A change of tunnel cannot turn a required two-path check into a proxy-only one.
+pub(crate) struct ServiceCheck {
+    upstream: u16,
+    route: crate::vpn::Route,
+    #[cfg(target_os = "macos")]
+    dns: Option<crate::vpn::ServiceDns>,
+}
+
+impl ServiceCheck {
+    pub(crate) fn new(upstream: u16) -> Self {
+        let route = crate::gate_net_watch::snapshot_utun_ipv4();
+        #[cfg(target_os = "macos")]
+        let dns = if upstream != 0 && !route.is_empty() {
+            crate::vpn::ServiceDns::new(&route)
+        } else { None };
+        Self {
+            upstream, route,
+            #[cfg(target_os = "macos")]
+            dns,
+        }
+    }
+
+    pub(crate) fn has_tunnel(&self) -> bool {
+        !self.route.is_empty()
+    }
+
+    fn current(&self) -> bool {
+        if self.route != crate::gate_net_watch::snapshot_utun_ipv4() { return false; }
+        #[cfg(target_os = "macos")]
+        if self.upstream != 0 && !self.route.is_empty() {
+            return self.dns.as_ref().is_some_and(|dns| dns.current(&self.route));
+        }
+        true
+    }
+
+    /// Only the neutral DoH endpoint is eligible for speculation. The warmup
+    /// is owned by the calling future and must never hold up a failed check.
+    pub(crate) async fn warm_during<F: std::future::Future>(&self, probe: F) -> F::Output {
+        #[cfg(target_os = "macos")]
+        if let Some(dns) = self.dns.as_ref().filter(|_| self.current()) {
+            return overlap(probe, dns.warm()).await;
+        }
+        probe.await
+    }
+
+    pub(crate) async fn confirm_system_web(&self) -> ChannelProbe {
+        self.confirm_system_service(WEB_TRACE).await
+    }
+
+    async fn confirm_system_service(&self, url: &str) -> ChannelProbe {
+        if self.route.is_empty() || !self.current() { return ChannelProbe::unreachable(); }
+        let web = if self.upstream == 0 {
+            fresh_service_trace(0, url).await
+        } else {
+            #[cfg(target_os = "macos")]
+            let confirmation = match &self.dns {
+                Some(dns) => tokio::time::timeout(SERVICE_TIMEOUT,
+                    crate::vpn::confirm_default_service(dns, &self.route, url, SERVICE_TIMEOUT)).await.ok().flatten(),
+                None => None,
+            };
+            #[cfg(not(target_os = "macos"))]
+            let confirmation = None;
+            confirmation.unwrap_or_else(ChannelProbe::unreachable)
+        };
+        if !self.current() { return ChannelProbe::unreachable(); }
+        web
+    }
+
+    /// Called only after the primary web and effective system paths are verified.
+    pub(crate) async fn probe_api_exit(&self, expected: &str) -> ChannelProbe {
+        if !self.current() { return ChannelProbe::unreachable(); }
+        let primary = fresh_service_trace(self.upstream, API_TRACE);
+        let api = if self.upstream == 0 || self.route.is_empty() {
+            primary.await
+        } else {
+            paired_api(primary, self.confirm_system_service(API_TRACE), expected).await
+        };
+        if api.verified_for(expected) && !self.current() { return ChannelProbe::unreachable(); }
+        api
+    }
+
+    /// Test endpoints substitute the live URLs, never the verdict.
+    pub(crate) async fn verify_api(&self, expected: &str, override_url: Option<&str>) -> Result<(), ApiFailure> {
+        let api = match override_url {
+            Some(url) => fresh_service_trace(self.upstream, url).await,
+            None => self.probe_api_exit(expected).await,
+        };
+        check_api(&api, expected)
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+async fn overlap<F: std::future::Future>(probe: F, warm: impl std::future::Future<Output = ()>) -> F::Output {
+    tokio::pin!(probe);
+    tokio::select! {
+        biased;
+        result = &mut probe => result,
+        _ = warm => probe.await,
+    }
 }
 
 #[cfg(test)]
@@ -168,6 +226,40 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("cs-api-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
         fs::create_dir(&dir).unwrap();
         crate::TestTempPath(dir)
+    }
+
+    #[tokio::test]
+    async fn resolver_warmup_never_supplies_or_delays_a_verdict() {
+        use std::future::{pending, ready};
+        use std::time::Duration;
+        let (dropped, signal) = tokio::sync::oneshot::channel::<()>();
+        let warm = async move {
+            let _hold = dropped;
+            pending::<()>().await;
+        };
+        let failed = async {
+            tokio::task::yield_now().await;
+            false
+        };
+        let verdict = tokio::time::timeout(Duration::from_secs(1), overlap(failed, warm)).await;
+        assert!(!verdict.unwrap());
+        assert!(signal.await.is_err());
+        // A completed warmup cannot unblock an unfinished mandatory probe.
+        let stalled = overlap(pending::<bool>(), ready(()));
+        assert!(tokio::time::timeout(Duration::from_millis(10), stalled).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn lost_tunnel_cannot_downgrade_to_a_proxy_only_api_check() {
+        let proxy = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let mut check = ServiceCheck::new(proxy.local_addr().unwrap().port());
+        // This interface is only in the initial snapshot, never on the host.
+        check.route.insert("missing".into(), vec!["10.0.0.1".parse().unwrap()]);
+        assert!(check.has_tunnel() && !check.current());
+        assert!(!check.confirm_system_web().await.reachable);
+        let result = check.verify_api(BOUND, None).await.unwrap_err();
+        assert_eq!(result.reason, "api_unverified");
+        assert!(tokio::time::timeout(Duration::from_millis(10), proxy.accept()).await.is_err());
     }
 
     #[test]

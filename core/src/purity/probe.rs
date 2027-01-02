@@ -657,7 +657,7 @@ pub(crate) async fn probe_primary_claude_trace(client: &Client) -> ChannelProbe 
 pub(crate) async fn gate_probe_with_clients(
     pc: &Client,
     dc: &Client,
-    upstream: u16,
+    check: &crate::service_route::ServiceCheck,
 ) -> (ChannelProbe, ChannelProbe, ChannelProbe) {
     // Both channels are mandatory. A failed primary must not wait for a slow system
     // path or initiate split-route confirmation. Keep the full telemetry path independent.
@@ -676,14 +676,19 @@ pub(crate) async fn gate_probe_with_clients(
     }
     let mut tun = match observed { Some(tun) => tun, None => system.await };
     let target_ip = Some(claude_edge.ip.as_str());
-    let has_tun = !crate::gate_net_watch::snapshot_utun_ipv4().is_empty();
-    if should_confirm_split_egress_claude_on_route(&tun, target_ip, has_tun) {
-        tun = crate::service_route::confirm_system_web(upstream).await;
+    if should_confirm_split_egress_claude_on_route(&tun, target_ip, check.has_tunnel()) {
+        tun = check.confirm_system_web().await;
     }
     (proxy, tun, claude_edge)
 }
 
 pub async fn quick_gate_probe(cfg: &ShieldConfig) -> (ChannelProbe, ChannelProbe, ChannelProbe) {
+    quick_gate_probe_for(cfg, &crate::service_route::ServiceCheck::new(cfg.proxy_port)).await
+}
+
+pub(crate) async fn quick_gate_probe_for(
+    cfg: &ShieldConfig, check: &crate::service_route::ServiceCheck,
+) -> (ChannelProbe, ChannelProbe, ChannelProbe) {
     if crate::gate_supervisor::block_service_probe(cfg).await {
         let err = ChannelProbe::unreachable();
         return (err.clone(), err.clone(), err);
@@ -692,7 +697,7 @@ pub async fn quick_gate_probe(cfg: &ShieldConfig) -> (ChannelProbe, ChannelProbe
     let direct_client = build_system_v4_client(cfg, 5);
 
     match (proxy_client, direct_client) {
-        (Ok(pc), Ok(dc)) => gate_probe_with_clients(&pc, &dc, cfg.proxy_port).await,
+        (Ok(pc), Ok(dc)) => check.warm_during(gate_probe_with_clients(&pc, &dc, check)).await,
         _ => {
             let err = ChannelProbe::unreachable();
             (err.clone(), err.clone(), err)

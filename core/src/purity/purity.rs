@@ -218,10 +218,13 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
 
     // First establish the actual service route. No IP reputation or DNS
     // lookups should run in the background after a failed or cancelled audit.
-    let (mut claude_trace, mut tun_trace) = tokio::join!(
-        probe_primary_claude_trace(&pc),
-        probe_trace_channel(&dc, "https://1.1.1.1/cdn-cgi/trace", false)
-    );
+    let check = crate::service_route::ServiceCheck::new(cfg.proxy_port);
+    let (mut claude_trace, mut tun_trace) = check.warm_during(async {
+        tokio::join!(
+            probe_primary_claude_trace(&pc),
+            probe_trace_channel(&dc, "https://1.1.1.1/cdn-cgi/trace", false)
+        )
+    }).await;
     if !claude_trace.reachable && !tun_trace.reachable { return fallback_error_report(cfg, checked_at); }
     // A retry for missing metadata must never hide a known mismatch. If a
     // new successful probe observes drift, use that result and skip providers.
@@ -249,18 +252,17 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
     }
     if !claude_trace.reachable || !scope.current(cfg) { return fallback_error_report(cfg, checked_at); }
     let exit_ip = claude_trace.ip.clone();
-    let has_tun = !crate::gate_net_watch::snapshot_utun_ipv4().is_empty();
     let system_canary = if claude_trace.verified_for(&cfg.expected_ip)
-        && crate::probe::should_confirm_split_egress_claude_on_route(&tun_trace, Some(&exit_ip), has_tun)
+        && crate::probe::should_confirm_split_egress_claude_on_route(&tun_trace, Some(&exit_ip), check.has_tunnel())
     {
         let raw = tun_trace;
-        tun_trace = crate::service_route::confirm_system_web(cfg.proxy_port).await;
+        tun_trace = check.confirm_system_web().await;
         Some(raw)
     } else { None };
     let api_edge = if crate::probe_pool::is_safe_to_probe_anthropic_api(cfg, &claude_trace, &tun_trace)
         && scope.current(cfg) && !crate::gate_supervisor::block_service_probe(cfg).await
     {
-        Some(crate::service_route::probe_api_exit(cfg.proxy_port, &cfg.expected_ip).await)
+        Some(check.probe_api_exit(&cfg.expected_ip).await)
     } else { None };
 
     // Keep a mismatch visible to the local user without disclosing that IP

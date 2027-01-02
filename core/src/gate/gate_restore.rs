@@ -102,6 +102,7 @@ pub(crate) async fn verify_exit_for_restore_with_client(
     let check_tun = verifier.trace_url_override.is_none();
     let has_active_tun = !start.route.utun.is_empty();
     let expected_for_tun = cfg.expected_ip.clone();
+    let check = crate::service_route::ServiceCheck::new(upstream_port);
     let direct = async {
         if !check_tun {
             return None;
@@ -114,7 +115,7 @@ pub(crate) async fn verify_exit_for_restore_with_client(
         let client = system_client()?;
         let first = fetch_direct_system_trace(
             &client,
-            upstream_port,
+            &check,
             &expected_for_tun,
             has_active_tun,
             Instant::now() + TRANSIT_PROBE_TIMEOUT,
@@ -126,7 +127,7 @@ pub(crate) async fn verify_exit_for_restore_with_client(
         let retry_client = system_client()?;
         fetch_direct_system_trace(
             &retry_client,
-            upstream_port,
+            &check,
             &expected_for_tun,
             has_active_tun,
             Instant::now() + TRANSIT_PROBE_TIMEOUT,
@@ -209,7 +210,7 @@ pub(crate) async fn verify_exit_for_restore_with_client(
         );
     }
     // A successful web trace does not verify a separately routed API hostname.
-    if let Err(api) = crate::service_route::verify_api(upstream_port, &cfg.expected_ip, verifier.trace_url_override.as_deref()).await {
+    if let Err(api) = check.verify_api(&cfg.expected_ip, verifier.trace_url_override.as_deref()).await {
         return fail(api.reason, api.observed_ip, Some(cfg.expected_ip), api.message);
     }
     let end = capture_route(verifier, upstream_port, true).await?;

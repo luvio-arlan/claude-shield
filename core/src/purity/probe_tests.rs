@@ -61,8 +61,9 @@ mod tests {
             }
             stalled
         };
+        let check = crate::service_route::ServiceCheck::new(proxy.local_addr().unwrap().port());
         let (_, (p, t, edge)) = tokio::time::timeout(Duration::from_secs(2), async {
-            tokio::join!(reject_both, crate::probe::gate_probe_with_clients(&pc, &dc, proxy.local_addr().unwrap().port()))
+            tokio::join!(reject_both, crate::probe::gate_probe_with_clients(&pc, &dc, &check))
         }).await.expect("a failed proxy should not wait for the system channel");
         assert!(!p.reachable && !t.reachable && !edge.reachable);
     }

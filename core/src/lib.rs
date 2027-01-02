@@ -214,10 +214,11 @@ pub fn build_telemetry_payload(
 /// while editing a space) cannot contact the API through an unbound exit.
 pub async fn verify_gate(cfg: &ShieldConfig) -> GateJson {
     let start = std::time::Instant::now();
-    let (proxy, tun, web) = probe::quick_gate_probe(cfg).await;
+    let check = service_route::ServiceCheck::new(cfg.proxy_port);
+    let (proxy, tun, web) = probe::quick_gate_probe_for(cfg, &check).await;
     let mut gate = evaluate_gate_with_probes(cfg, proxy, tun, web, 0);
     if gate.ok && cfg.is_ip_configured() {
-        let api = service_route::probe_api_exit(cfg.proxy_port, &cfg.expected_ip).await;
+        let api = check.probe_api_exit(&cfg.expected_ip).await;
         gate.error = service_route::check_api(&api, &cfg.expected_ip).err().map(|e| e.message);
         gate.api_edge = Some(api);
     }
@@ -381,5 +382,24 @@ mod tests {
         );
         assert!(!cn_tun.ok);
         assert!(cn_tun.error.as_deref().unwrap_or("").contains("CN"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    #[ignore = "manual launch check against a configured, connected local proxy and tunnel"]
+    async fn live_gate_checks_the_binding_before_the_api() {
+        let mut cfg = ShieldConfig::load();
+        assert!(cfg.proxy_port != 0 && cfg.is_ip_configured());
+        assert!(!crate::gate_net_watch::snapshot_utun_ipv4().is_empty());
+        let good = verify_gate(&cfg).await;
+        assert!(good.ok && good.api_edge.is_some());
+        eprintln!("verified all service paths in {} ms", good.elapsed_ms);
+
+        // Never write the artificial mismatch to disk or change the running proxy.
+        cfg.expected_ip = "192.0.2.1".into();
+        let mismatch = verify_gate(&cfg).await;
+        assert!(mismatch.proxy_ip == good.proxy_ip && mismatch.tun_ip == good.tun_ip);
+        assert!(!mismatch.ok && mismatch.error.is_some() && mismatch.api_edge.is_none());
+        eprintln!("rejected a different binding before API verification in {} ms", mismatch.elapsed_ms);
     }
 }

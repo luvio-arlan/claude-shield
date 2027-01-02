@@ -65,13 +65,30 @@ async fn tunnel_answers(iface: &str, host: &str, port: u16) -> Option<Vec<std::n
         let addr = std::net::SocketAddr::new(ip, port);
         return public_v4(&addr).then_some(vec![addr]);
     }
+    resolve_in_tunnel(&dns_client(iface)?, host, port).await
+}
+
+#[cfg(target_os = "macos")]
+fn dns_client(iface: &str) -> Option<reqwest::Client> {
+    reqwest::Client::builder().no_proxy().interface(iface)
+        .resolve("cloudflare-dns.com", dns_server())
+        .redirect(reqwest::redirect::Policy::none()).timeout(std::time::Duration::from_secs(3))
+        .build().ok()
+}
+
+#[cfg(target_os = "macos")]
+fn dns_server() -> std::net::SocketAddr {
+    std::net::SocketAddr::from(([1, 1, 1, 1], 443))
+}
+
+#[cfg(target_os = "macos")]
+const DNS_URL: &str = "https://cloudflare-dns.com/dns-query";
+
+#[cfg(target_os = "macos")]
+async fn resolve_in_tunnel(client: &reqwest::Client, host: &str, port: u16) -> Option<Vec<std::net::SocketAddr>> {
     if !host.contains('.') || host.ends_with(".local") || host.len() > 254
         || !host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')) { return None; }
-    let client = reqwest::Client::builder().no_proxy().interface(iface)
-        .resolve("cloudflare-dns.com", std::net::SocketAddr::from(([1, 1, 1, 1], 443)))
-        .redirect(reqwest::redirect::Policy::none()).timeout(std::time::Duration::from_secs(3))
-        .build().ok()?;
-    let response = client.get("https://cloudflare-dns.com/dns-query")
+    let response = client.get(DNS_URL)
         .query(&[("name", host), ("type", "A")]).header("Accept", "application/dns-json")
         .send().await.ok()?.error_for_status().ok()?;
     let bytes = crate::probe::read_bounded_bytes(response, 65536).await?;
@@ -142,16 +159,80 @@ fn service_tunnel(route: &Route, source: Option<std::net::Ipv4Addr>, addr: std::
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) async fn confirm_default_service(route: &Route, url: &str, timeout: std::time::Duration) -> Option<crate::probe::ChannelProbe> {
+#[derive(PartialEq, Eq)]
+struct DnsBinding {
+    iface: String,
+    index: std::num::NonZeroU32,
+    source: std::net::Ipv4Addr,
+}
+
+#[cfg(target_os = "macos")]
+fn interface_index(iface: &str) -> Option<std::num::NonZeroU32> {
+    let name = std::ffi::CString::new(iface).ok()?;
+    // SAFETY: name is a live, NUL-terminated interface name.
+    std::num::NonZeroU32::new(unsafe { libc::if_nametoindex(name.as_ptr()) })
+}
+
+#[cfg(target_os = "macos")]
+impl DnsBinding {
+    fn current(route: &Route) -> Option<Self> {
+        Self::from_source(route, route_source(dns_server())?, interface_index)
+    }
+
+    fn from_source(
+        route: &Route,
+        source: std::net::Ipv4Addr,
+        lookup: impl FnOnce(&str) -> Option<std::num::NonZeroU32>,
+    ) -> Option<Self> {
+        let iface = selected_tunnel(route, Some(source))?;
+        let index = lookup(&iface)?;
+        Some(Self { iface, index, source })
+    }
+}
+
+/// One check owns one resolver connection pool. Never cache DNS answers or
+/// reuse a service transport, even when web and API resolve to the same IP.
+#[cfg(target_os = "macos")]
+pub(crate) struct ServiceDns {
+    binding: DnsBinding,
+    client: reqwest::Client,
+}
+
+#[cfg(target_os = "macos")]
+impl ServiceDns {
+    pub(crate) fn new(route: &Route) -> Option<Self> {
+        let binding = DnsBinding::current(route)?;
+        let client = dns_client(&binding.iface)?;
+        Some(Self { binding, client })
+    }
+
+    pub(crate) fn current(&self, route: &Route) -> bool {
+        DnsBinding::current(route).as_ref() == Some(&self.binding)
+    }
+
+    fn warm_request(&self) -> reqwest::RequestBuilder {
+        self.client.head("https://cloudflare-dns.com/")
+    }
+
+    pub(crate) async fn warm(&self) {
+        // No query parameters or service hostname. The response only warms
+        // the resolver transport and cannot provide evidence for a verdict.
+        let _ = self.warm_request().send().await;
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) async fn confirm_default_service(dns: &ServiceDns, route: &Route, url: &str, timeout: std::time::Duration) -> Option<crate::probe::ChannelProbe> {
     if !matches!(url, crate::service_route::WEB_TRACE | crate::service_route::API_TRACE) { return None; }
     let url = reqwest::Url::parse(url).ok()?;
     let host = url.host_str()?;
-    let resolver = selected_tunnel(route, route_source(std::net::SocketAddr::from(([1, 1, 1, 1], 443))))?;
-    let answers = tunnel_answers(&resolver, host, 443).await?;
+    if !dns.current(route) { return None; }
+    let answers = resolve_in_tunnel(&dns.client, host, 443).await?;
+    if !dns.current(route) { return None; }
     let mut checked = None;
     for addr in answers {
         let iface = service_tunnel(route, route_source(addr), addr)?;
-        if iface != resolver { return None; }
+        if iface != dns.binding.iface { return None; }
         if checked.get_or_insert((addr, iface.clone())).1 != iface { return None; }
     }
     let (addr, iface) = checked?;
@@ -184,21 +265,17 @@ pub async fn dial(
 
 #[cfg(target_os = "macos")]
 async fn connect(host: &str, port: u16, route: &Route) -> Result<tokio::net::TcpStream, String> {
-    use std::{ffi::CString, num::NonZeroU32};
     if port == 0 {
         return Err(UNAVAILABLE.into());
     }
     let selected = select_interface(route.keys().cloned())?;
     if *route != crate::gate_net_watch::snapshot_utun_ipv4() { return Err(UNAVAILABLE.into()); }
     let addresses = tunnel_answers(&selected, host, port).await.ok_or(UNAVAILABLE)?;
-    let name = CString::new(selected.as_str()).map_err(|_| UNAVAILABLE)?;
     for addr in addresses.into_iter().filter(public_v4) {
         if *route != crate::gate_net_watch::snapshot_utun_ipv4() {
             return Err(UNAVAILABLE.into());
         }
-        // SAFETY: name is NUL-terminated and remains live throughout the call.
-        let index =
-            NonZeroU32::new(unsafe { libc::if_nametoindex(name.as_ptr()) }).ok_or(UNAVAILABLE)?;
+        let index = interface_index(&selected).ok_or(UNAVAILABLE)?;
         let socket = tokio::net::TcpSocket::new_v4().map_err(|e| e.to_string())?;
         socket2::SockRef::from(&socket)
             .bind_device_by_index_v4(Some(index))
@@ -219,6 +296,40 @@ async fn connect(host: &str, port: u16, route: &Route) -> Result<tokio::net::Tcp
 #[cfg(target_os = "macos")]
 mod tests {
     use super::*;
+
+    #[test]
+    fn same_tunnel_name_cannot_mask_a_new_interface_or_source_address() {
+        let first = "10.0.0.2".parse().unwrap();
+        let second = "10.0.0.3".parse().unwrap();
+        let route = Route::from([("utun2".into(), vec![first, second])]);
+        let binding = |source, index| DnsBinding::from_source(&route, source, |iface| {
+            assert_eq!(iface, "utun2");
+            std::num::NonZeroU32::new(index)
+        });
+        let original = binding(first, 18).unwrap();
+        assert!(binding(first, 18).as_ref() == Some(&original));
+        assert!(binding(first, 19).unwrap() != original);
+        assert!(binding(second, 18).unwrap() != original);
+        assert!(binding(first, 0).is_none());
+    }
+
+    #[test]
+    fn resolver_warmup_discloses_no_service_name_or_dns_query() {
+        let dns = ServiceDns {
+            binding: DnsBinding {
+                iface: "utun0".into(),
+                index: std::num::NonZeroU32::MIN,
+                source: "10.0.0.2".parse().unwrap(),
+            },
+            client: dns_client("utun0").unwrap(),
+        };
+        let request = dns.warm_request().build().unwrap();
+        assert_eq!(request.method(), reqwest::Method::HEAD);
+        assert_eq!(request.url().as_str(), "https://cloudflare-dns.com/");
+        assert_eq!(request.url().origin(), reqwest::Url::parse(DNS_URL).unwrap().origin());
+        assert!(request.body().is_none());
+        assert!(!dns.current(&Route::new()));
+    }
 
     #[test]
     fn vpn_requires_one_numbered_utun() {
